@@ -558,9 +558,15 @@ class TransactionStandardizer:
                 transaction_type = "credit"
             elif "/DR/" in desc_upper or ("DEBIT" in desc_upper and "/CR/" not in desc_upper):
                 transaction_type = "debit"
+            elif re.search(r"\bAMC\b", desc_upper):
+                # Annual maintenance charges (e.g. "ATMCard AMC 544670*9880") carry no
+                # /DR/ marker but are always debits
+                transaction_type = "debit"
             else:
-                # Direction cannot be inferred from SBI description format — skip silently
+                # Direction cannot be inferred from the SBI description format — flag it
+                # so it is reported in skipped_rows rather than silently lost
                 logger.warning(f"SBI Savings: unknown direction for '{description}' in {filename}")
+                standardized_data.append(self._make_skip_row("unknown_direction", date_str, description, account, filename, raw))
                 continue
 
             standardized_data.append({

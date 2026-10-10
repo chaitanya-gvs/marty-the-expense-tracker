@@ -172,6 +172,32 @@ def test_process_method_includes_skip_reason_column(std, method_name, df):
 
 
 # ------------------------------------------------------------------ #
+# SBI Savings: direction inference                                    #
+# ------------------------------------------------------------------ #
+
+def test_sbi_savings_atm_card_amc_is_debit(std):
+    """Annual ATM card maintenance fee has no /DR/ marker but is always a debit."""
+    df = pd.DataFrame([{"Date": "18-08-26", "Description": "ATMCard AMC  544670*9880", "Amount": "236.00"}])
+    result = std.process_sbi_savings(df, "sbi_savings_20260912.csv")
+    assert len(result) == 1
+    row = result.iloc[0]
+    assert row["_skip_reason"] is None
+    assert row["transaction_type"] == "debit"
+    assert row["amount"] == 236.0
+
+
+def test_sbi_savings_unknown_direction_is_flagged_not_dropped(std):
+    """A row whose direction cannot be inferred must surface as a flagged row, not vanish."""
+    df = pd.DataFrame([{"Date": "18-08-26", "Description": "MYSTERY ENTRY 123", "Amount": "50.00"}])
+    result = std.process_sbi_savings(df, "sbi_savings_20260912.csv")
+    assert len(result) == 1
+    row = result.iloc[0]
+    assert row["_skip_reason"] == "unknown_direction"
+    assert row["description"] == "MYSTERY ENTRY 123"
+    assert row["source_file"] == "sbi_savings_20260912.csv"
+
+
+# ------------------------------------------------------------------ #
 # bulk_insert_transactions: pre-filter validation                     #
 # ------------------------------------------------------------------ #
 
