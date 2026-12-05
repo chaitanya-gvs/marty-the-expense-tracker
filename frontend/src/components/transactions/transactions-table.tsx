@@ -15,6 +15,7 @@ import {
   Updater,
 } from "@tanstack/react-table";
 import { useQueryClient } from "@tanstack/react-query";
+import { useVirtualizer } from "@tanstack/react-virtual";
 // Using native HTML table elements for better sticky header support
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -213,6 +214,8 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
   const headerScrollRef = useRef<HTMLDivElement>(null);
   const bodyScrollRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef<number | null>(null);
+  const scrollToRowRef = useRef<(rowIndex: number) => void>(() => {});
+  const scrollToRow = useCallback((rowIndex: number) => scrollToRowRef.current(rowIndex), []);
 
   const queryClient = useQueryClient();
   const updateTransactionSplit = useUpdateTransactionSplit();
@@ -590,6 +593,7 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
     setIsDeleteConfirmationOpen,
     setTransactionToDelete,
     bodyScrollRef,
+    scrollToRow,
   });
 
   const columns = useMemo(
@@ -724,6 +728,35 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
   }, [rows]);
 
   const parentRef = React.useRef<HTMLDivElement>(null);
+
+  // Per-row layout metadata: whether a date header precedes the row.
+  const rowMeta = useMemo(() => {
+    let lastDate = "";
+    return rows.map((r) => {
+      const rowDate = r.original.date ? r.original.date.split("T")[0] : "";
+      const showDateHeader = rowDate !== lastDate;
+      lastDate = rowDate;
+      return { rowDate, showDateHeader };
+    });
+  }, [rows]);
+
+  // Virtualize: only rows near the viewport are in the DOM. Each virtual item is
+  // one transaction (plus its date header and expanded group members) rendered
+  // as its own <tbody>, which keeps table-fixed column widths intact.
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => parentRef.current,
+    estimateSize: (i) => 49 + (rowMeta[i]?.showDateHeader ? 33 : 0),
+    getItemKey: (i) => rows[i]?.id ?? i,
+    overscan: 12,
+  });
+  const virtualItems = virtualizer.getVirtualItems();
+  const virtualPaddingTop = virtualItems.length > 0 ? virtualItems[0].start : 0;
+  const virtualPaddingBottom =
+    virtualItems.length > 0 ? virtualizer.getTotalSize() - virtualItems[virtualItems.length - 1].end : 0;
+  useLayoutEffect(() => {
+    scrollToRowRef.current = (rowIndex: number) => virtualizer.scrollToIndex(rowIndex, { align: "auto" });
+  }, [virtualizer]);
 
   if (isLoading) {
     return (
@@ -962,12 +995,16 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
                 />
               ))}
             </colgroup>
-            <tbody className="[&_tr:last-child]:border-0">
+            {virtualPaddingTop > 0 && (
+              <tbody aria-hidden="true"><tr style={{ height: virtualPaddingTop }} /></tbody>
+            )}
               {(() => {
-                // Date-grouped rendering
-                let lastDate = "";
+                // Date-grouped rendering (virtualized)
                 const colCount = table.getHeaderGroups()[0].headers.length;
-                return rows.map((row, rowIndex) => {
+                return virtualItems.map((vItem) => {
+                  const rowIndex = vItem.index;
+                  const row = rows[rowIndex];
+                  if (!row) return null;
                   const isFocusedRow = isKeyboardNavigationMode && focusedRowIndex === rowIndex;
                   const isGroupedExpense = row.original.is_grouped_expense;
                   const isExpanded = row.original.transaction_group_id
@@ -977,9 +1014,7 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
                     ? groupMembers.get(row.original.transaction_group_id) || []
                     : [];
 
-                  const rowDate = row.original.date ? row.original.date.split("T")[0] : "";
-                  const showDateHeader = rowDate !== lastDate;
-                  if (showDateHeader) lastDate = rowDate;
+                  const { rowDate, showDateHeader } = rowMeta[rowIndex];
 
                   // Daily debit total — O(1) lookup into pre-computed map
                   const dailyTotal = showDateHeader ? (dailyDebitTotals.get(rowDate) ?? 0) : 0;
@@ -989,7 +1024,7 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
                     : "";
 
                   return (
-                    <React.Fragment key={row.id}>
+                    <tbody key={row.id} data-index={rowIndex} ref={virtualizer.measureElement}>
                       {showDateHeader && (
                         <tr className="border-t border-b border-border bg-muted/30 dark:bg-muted/20">
                           <td colSpan={colCount} className="px-4 py-1.5">
@@ -1013,10 +1048,6 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
                         highlightedTransactionIds.has(row.original.id) && "bg-primary/5 border-l-2 border-l-primary",
                         isFocusedRow && "bg-primary/10 border-l-2 border-l-primary"
                       )}
-                      style={{
-                        animation: "fadeSlideIn 0.25s ease-out both",
-                        animationDelay: `${Math.min(rowIndex, 20) * 25}ms`,
-                      }}
                     // onClick={() => handleRowClick(row.original)}
                     >
                       {row.getVisibleCells().map((cell) => {
@@ -1074,11 +1105,15 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
                         <td colSpan={colCount - (isMultiSelectMode ? 6 : 5)} className="px-3 py-2"></td>
                       </tr>
                     ))}
-                  </React.Fragment>
+                  </tbody>
                 );
               });
               })()}
-              {isFetchingNextPage && (
+            {virtualPaddingBottom > 0 && (
+              <tbody aria-hidden="true"><tr style={{ height: virtualPaddingBottom }} /></tbody>
+            )}
+            {isFetchingNextPage && (
+              <tbody>
                 <tr>
                   <td colSpan={table.getAllColumns().length} className="py-5 text-center border-b-0">
                     <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground/50">
@@ -1087,8 +1122,8 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
                     </div>
                   </td>
                 </tr>
-              )}
-            </tbody>
+              </tbody>
+            )}
           </table>
           {!isLoading && allTransactions.length === 0 && (
             <motion.div

@@ -21,6 +21,8 @@ export interface KeyboardNavCallbacks {
   setIsDeleteConfirmationOpen: (open: boolean) => void;
   setTransactionToDelete: (transaction: Transaction | null) => void;
   bodyScrollRef: React.MutableRefObject<HTMLDivElement | null>;
+  /** Scrolls a row into view; required because virtualized rows may not be in the DOM. */
+  scrollToRow?: (rowIndex: number) => void;
 }
 
 export interface KeyboardNavState {
@@ -56,6 +58,7 @@ export function useTransactionKeyboardNav(
     setIsDeleteConfirmationOpen,
     setTransactionToDelete,
     bodyScrollRef,
+    scrollToRow,
   } = callbacks;
 
   const [focusedRowIndex, setFocusedRowIndex] = useState<number>(-1);
@@ -88,6 +91,10 @@ export function useTransactionKeyboardNav(
   );
 
   const scrollToFocusedCell = useCallback(() => {
+    if (focusedRowIndex >= 0 && scrollToRow) {
+      scrollToRow(focusedRowIndex);
+      return;
+    }
     if (focusedRowIndex >= 0 && bodyScrollRef.current) {
       const tableBody = bodyScrollRef.current;
       const table = tableBody.querySelector("table");
@@ -111,7 +118,7 @@ export function useTransactionKeyboardNav(
         inline: "nearest",
       });
     }
-  }, [focusedRowIndex, bodyScrollRef]);
+  }, [focusedRowIndex, bodyScrollRef, scrollToRow]);
 
   const prevFocusedRowIndex = useRef<number>(-1);
   const isUserNavigating = useRef<boolean>(false);
