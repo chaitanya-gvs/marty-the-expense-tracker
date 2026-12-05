@@ -18,7 +18,7 @@ import { useQueryClient } from "@tanstack/react-query";
 // Using native HTML table elements for better sticky header support
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { useInfiniteTransactions, useUpdateTransactionSplit, useClearTransactionSplit, useUpdateTransaction, useBulkDeleteTransactions, useDeleteTransaction } from "@/hooks/use-transactions";
+import { invalidateTransactionLists, useInfiniteTransactions, useUpdateTransactionSplit, useClearTransactionSplit, useUpdateTransaction, useBulkDeleteTransactions, useDeleteTransaction } from "@/hooks/use-transactions";
 import { useTags } from "@/hooks/use-tags";
 import { useCategories } from "@/hooks/use-categories";
 import { Transaction, TransactionFilters, TransactionSort, SplitBreakdown } from "@/lib/types";
@@ -374,8 +374,7 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
     setSelectedTransactionIds(new Set());
     setIsGroupExpenseModalOpen(false);
     setGroupExpensePreselectedTransactions(null);
-    queryClient.invalidateQueries({ queryKey: ["transactions"] });
-    queryClient.invalidateQueries({ queryKey: ["transactions-infinite"] });
+    invalidateTransactionLists(queryClient);
   };
 
   const toggleGroupExpense = useCallback(async (transaction: Transaction) => {
@@ -424,9 +423,8 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
       newGroupMembers.delete(transaction.transaction_group_id);
       setGroupMembers(newGroupMembers);
       
-      // Clear infinite query cache so the deleted collapsed row cannot stay in a cached page
-      queryClient.removeQueries({ queryKey: ["transactions-infinite"] });
-      queryClient.invalidateQueries({ queryKey: ["transactions"] });
+      // Refetch in place (not removeQueries) so the table stays mounted and keeps its scroll position
+      invalidateTransactionLists(queryClient);
     } catch {
       toast.error("Failed to ungroup expense");
     }

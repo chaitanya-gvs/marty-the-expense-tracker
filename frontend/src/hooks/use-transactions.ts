@@ -1,8 +1,18 @@
-import { useQuery, useMutation, useQueryClient, useInfiniteQuery, keepPreviousData } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, useInfiniteQuery, keepPreviousData, type QueryClient } from "@tanstack/react-query";
 import { apiClient } from "@/lib/api/client";
 import { Transaction, TransactionFilters, TransactionSort, PaginationParams, SplitBreakdown } from "@/lib/types";
 
 // Import useTags to invalidate tags query
+
+/**
+ * Mark every transaction list stale so it refetches in place.
+ * Deliberately NOT removeQueries: removing the cache empties the list, which
+ * unmounts the table and resets the user's scroll position.
+ */
+export function invalidateTransactionLists(queryClient: QueryClient) {
+  queryClient.invalidateQueries({ queryKey: ["transactions"] });
+  queryClient.invalidateQueries({ queryKey: ["transactions-infinite"] });
+}
 
 export function useTransactions(
   filters?: TransactionFilters,
@@ -49,15 +59,7 @@ export function useCreateTransaction() {
     mutationFn: (transaction: Omit<Transaction, "id" | "created_at" | "updated_at" | "status">) =>
       apiClient.createTransaction(transaction),
     onSuccess: () => {
-      // Force complete refetch of all transaction data
-      queryClient.removeQueries({ queryKey: ["transactions"] });
-      queryClient.removeQueries({ queryKey: ["transactions-infinite"] });
-      // Remove all infinite transaction queries to force fresh data
-      queryClient.removeQueries({ 
-        predicate: (query) => {
-          return query.queryKey[0] === "transactions-infinite";
-        }
-      });
+      invalidateTransactionLists(queryClient);
     },
   });
 }
@@ -224,15 +226,7 @@ export function useSplitTransaction() {
     }) =>
       apiClient.splitTransaction(transactionId, parts, deleteOriginal),
     onSuccess: async () => {
-      // Force complete refetch of all transaction data by removing cached queries
-      queryClient.removeQueries({ queryKey: ["transactions"] });
-      queryClient.removeQueries({ queryKey: ["transactions-infinite"] });
-      // Remove all infinite transaction queries to force fresh data
-      queryClient.removeQueries({ 
-        predicate: (query) => {
-          return query.queryKey[0] === "transactions-infinite";
-        }
-      });
+      invalidateTransactionLists(queryClient);
     },
   });
 }
@@ -332,15 +326,7 @@ export function useDeleteTransaction() {
   return useMutation({
     mutationFn: (id: string) => apiClient.deleteTransaction(id),
     onSuccess: () => {
-      // Force complete refetch of all transaction data
-      queryClient.removeQueries({ queryKey: ["transactions"] });
-      queryClient.removeQueries({ queryKey: ["transactions-infinite"] });
-      // Remove all infinite transaction queries to force fresh data
-      queryClient.removeQueries({ 
-        predicate: (query) => {
-          return query.queryKey[0] === "transactions-infinite";
-        }
-      });
+      invalidateTransactionLists(queryClient);
     },
   });
 }
@@ -354,15 +340,7 @@ export function useBulkDeleteTransactions() {
       return apiClient.bulkUpdateTransactions(transactionIds, { is_deleted: true });
     },
     onSuccess: () => {
-      // Force complete refetch of all transaction data
-      queryClient.removeQueries({ queryKey: ["transactions"] });
-      queryClient.removeQueries({ queryKey: ["transactions-infinite"] });
-      // Remove all infinite transaction queries to force fresh data
-      queryClient.removeQueries({ 
-        predicate: (query) => {
-          return query.queryKey[0] === "transactions-infinite";
-        }
-      });
+      invalidateTransactionLists(queryClient);
     },
   });
 }
