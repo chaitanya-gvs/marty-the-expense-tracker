@@ -98,9 +98,16 @@ export function useTransactionKeyboardNav(
 
       if (!focusedRow) return;
 
+      // Only scroll when the row is actually outside the viewport, and do it
+      // instantly: smooth + center re-animated on every arrow press and fought
+      // with refetch re-renders, producing the "jumping" feel.
+      const containerRect = tableBody.getBoundingClientRect();
+      const rowRect = focusedRow.getBoundingClientRect();
+      if (rowRect.top >= containerRect.top && rowRect.bottom <= containerRect.bottom) return;
+
       focusedRow.scrollIntoView({
-        behavior: "smooth",
-        block: "center",
+        behavior: "auto",
+        block: "nearest",
         inline: "nearest",
       });
     }
