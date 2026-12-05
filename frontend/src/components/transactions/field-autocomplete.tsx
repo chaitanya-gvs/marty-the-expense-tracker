@@ -41,6 +41,10 @@ export function FieldAutocomplete({
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [hoveredIndex, setHoveredIndex] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
+  // Focus on mount without scrolling the page (autoFocus would scroll)
+  useEffect(() => {
+    inputRef.current?.focus({ preventScroll: true });
+  }, []);
 
   // Fetch suggestions based on current input
   const { data: suggestions = [], isLoading } = useQuery({
@@ -178,7 +182,6 @@ export function FieldAutocomplete({
             onBlur={handleBlur}
             placeholder={placeholder}
             className={cn("w-full", className)}
-            autoFocus
             disabled={disabled}
           />
         </div>

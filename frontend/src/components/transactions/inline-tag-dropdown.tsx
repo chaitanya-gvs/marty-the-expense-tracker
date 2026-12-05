@@ -86,7 +86,7 @@ export function InlineTagDropdown({
       const timer = setTimeout(() => {
         const searchInput = document.querySelector('input[placeholder="Type to search or create..."]') as HTMLInputElement;
         if (searchInput) {
-          searchInput.focus();
+          searchInput.focus({ preventScroll: true });
         }
       }, 100);
       return () => clearTimeout(timer);

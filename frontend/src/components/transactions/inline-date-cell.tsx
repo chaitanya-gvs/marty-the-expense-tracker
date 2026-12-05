@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useFocusOnMount } from "@/lib/focus";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useUpdateTransaction } from "@/hooks/use-transactions";
@@ -9,6 +10,7 @@ import { toast } from "sonner";
 import { History, Pencil } from "lucide-react";
 
 export function InlineDateCell({ transaction }: { transaction: Transaction }) {
+  const focusOnMount = useFocusOnMount<HTMLInputElement>();
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState(transaction.date);
   const updateTransaction = useUpdateTransaction();
@@ -72,7 +74,7 @@ export function InlineDateCell({ transaction }: { transaction: Transaction }) {
                 setOpen(false);
               }
             }}
-            autoFocus
+            ref={focusOnMount}
           />
           <div className="flex gap-1.5 justify-end">
             <Button

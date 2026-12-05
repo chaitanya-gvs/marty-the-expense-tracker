@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { useFocusOnMount } from "@/lib/focus";
 import { Category } from "@/lib/types";
 import { useCategories, useCreateCategory, useUpdateCategory, useDeleteCategory } from "@/hooks/use-categories";
 import { useUpdateTransaction } from "@/hooks/use-transactions";
@@ -46,6 +47,7 @@ export function InlineCategoryDropdown({
   onTabPrevious,
 }: InlineCategoryDropdownProps) {
   const [open, setOpen] = useState(true);
+  const focusOnMount = useFocusOnMount<HTMLInputElement>();
   const [selectedCategory, setSelectedCategory] = useState<Category | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [showCreateDialog, setShowCreateDialog] = useState(false);
@@ -312,7 +314,7 @@ export function InlineCategoryDropdown({
               </div>
               <div className="flex gap-1">
                 <Input
-                  autoFocus
+                  ref={focusOnMount}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Type to search or create..."

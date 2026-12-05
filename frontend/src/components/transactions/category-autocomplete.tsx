@@ -56,6 +56,10 @@ export function CategoryAutocomplete({
   const [createForm, setCreateForm] = useState({ name: "", color: "#3B82F6" });
 
   const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (autoFocus) inputRef.current?.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Filter categories by transaction direction if provided
   const { data: categories = [], isLoading } = useCategories(transactionDirection);
@@ -306,7 +310,6 @@ export function CategoryAutocomplete({
               onBlur={handleBlur}
               placeholder={placeholder}
               className={cn("flex-1 h-8 text-xs", className)}
-              autoFocus={autoFocus}
             />
             <div className="flex gap-0.5 flex-shrink-0">
               {exactMatch && (

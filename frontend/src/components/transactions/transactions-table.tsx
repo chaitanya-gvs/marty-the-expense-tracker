@@ -754,6 +754,45 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
   const virtualPaddingTop = virtualItems.length > 0 ? virtualItems[0].start : 0;
   const virtualPaddingBottom =
     virtualItems.length > 0 ? virtualizer.getTotalSize() - virtualItems[virtualItems.length - 1].end : 0;
+  // Opt-in diagnostics: localStorage.setItem("debugScroll","1") then reload.
+  // Logs scrolls that happen with no recent wheel/touch/key/pointer input.
+  useEffect(() => {
+    if (typeof window === "undefined" || localStorage.getItem("debugScroll") !== "1") return;
+    let lastInput = 0;
+    let lastKey = "";
+    const mark = (e: Event) => {
+      lastInput = performance.now();
+      if (e instanceof KeyboardEvent) lastKey = e.key;
+    };
+    const last = new WeakMap<object, number>();
+    const onScroll = (e: Event) => {
+      const t = e.target as HTMLElement | Document;
+      const el = t instanceof Document ? document.scrollingElement : (t as HTMLElement);
+      if (!el) return;
+      const prev = last.get(el) ?? el.scrollTop;
+      last.set(el, el.scrollTop);
+      const delta = el.scrollTop - prev;
+      const sinceInput = Math.round(performance.now() - lastInput);
+      if (Math.abs(delta) > 30 && sinceInput > 150) {
+        const a = document.activeElement as HTMLElement | null;
+        console.warn("[scroll-debug] unprompted jump", {
+          target: t instanceof Document ? "document" : `${el.tagName}.${(el.className || "").toString().slice(0, 40)}`,
+          delta,
+          msSinceInput: sinceInput,
+          lastKey,
+          active: a ? `${a.tagName}[${a.getAttribute("placeholder") ?? ""}]` : null,
+        });
+      }
+    };
+    const inputs = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
+    inputs.forEach((n) => window.addEventListener(n, mark, { capture: true, passive: true }));
+    document.addEventListener("scroll", onScroll, true);
+    return () => {
+      inputs.forEach((n) => window.removeEventListener(n, mark, true));
+      document.removeEventListener("scroll", onScroll, true);
+    };
+  }, []);
+
   useLayoutEffect(() => {
     scrollToRowRef.current = (rowIndex: number) => virtualizer.scrollToIndex(rowIndex, { align: "auto" });
   }, [virtualizer]);
@@ -976,7 +1015,7 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
             parentRef.current = node;
             tableContainerRef.current = node;
           }}
-          className="flex-1 overflow-auto relative w-full scrollbar-none"
+          className="flex-1 overflow-auto relative w-full scrollbar-none [overflow-anchor:none]"
           onScroll={handleBodyScroll}
         >
           <table

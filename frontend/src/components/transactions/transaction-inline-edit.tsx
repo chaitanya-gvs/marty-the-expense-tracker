@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { useFocusOnMount } from "@/lib/focus";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -38,6 +39,7 @@ export function TransactionInlineEdit({
   onTabPrevious,
 }: TransactionInlineEditProps) {
   const [value, setValue] = useState<string>(String(transaction[field] || ""));
+  const focusOnMount = useFocusOnMount<HTMLInputElement>();
   const updateTransaction = useUpdateTransaction();
   const { data: categories = [] } = useCategories();
 
@@ -173,7 +175,7 @@ export function TransactionInlineEdit({
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={handleKeyPress}
             className="w-full"
-            autoFocus
+            ref={focusOnMount}
           />
         );
 
@@ -184,7 +186,7 @@ export function TransactionInlineEdit({
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={handleKeyPress}
             className="w-full"
-            autoFocus
+            ref={focusOnMount}
           />
         );
     }
