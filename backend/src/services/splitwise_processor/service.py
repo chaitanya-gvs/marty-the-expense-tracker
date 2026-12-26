@@ -156,6 +156,13 @@ class SplitwiseService:
     def _process_transaction(self, expense: SplitwiseExpense, current_user) -> Optional[ProcessedSplitwiseTransaction]:
         """Process a Splitwise expense into our transaction format."""
         try:
+            # Settlement payments (someone paying someone back) are never ingested: the money
+            # movement is already in the bank/UPI statement, so importing the Splitwise side
+            # only creates a duplicate the user would have to delete by hand.
+            if expense.payment is True:
+                logger.debug(f"Skipping Splitwise expense {expense.id}: settlement payment")
+                return None
+
             # Find current user's involvement in this expense
             my_share = 0.0
             participants = []

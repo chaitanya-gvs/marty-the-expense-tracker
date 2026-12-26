@@ -57,12 +57,19 @@ CREATED_BY_ME_NOT_INVOLVED = SplitwiseExpense(
     users=[SplitwiseExpenseUser(user=FRIEND, paid_share=100, owed_share=100)],
 )
 
+# settlement payments (Splitwise "Payment"): the matching money movement is already in the
+# bank statement, so ingesting them only creates duplicates the user then has to delete
+PAYMENT_RECEIVED = _expense(17, FRIEND, 0, 1000, 1000, 0, payment=True)  # friend paid me
+PAYMENT_MADE = _expense(18, ME, 500, 0, 0, 500, payment=True)  # I paid friend
+
 ALL = [
     CREATED_BY_ME_FRIEND_PAID,
     CREATED_BY_ME_I_PAID,
     CREATED_BY_FRIEND,
     CREATED_BY_FRIEND_I_PAID,
     CREATED_BY_ME_FRIEND_PAID_MOST,
+    PAYMENT_RECEIVED,
+    PAYMENT_MADE,
     CREATED_BY_ME_DELETED,
     CREATED_BY_ME_NOT_INVOLVED,
 ]
@@ -126,3 +133,14 @@ def test_paid_by_is_recorded_for_ingested_rows():
     )
     paid_by = {t.splitwise_id: t.paid_by for t in transactions}
     assert paid_by == {10: "Friend", 12: "Friend", 16: "Friend"}
+
+
+def test_settlement_payments_are_never_ingested():
+    for method, kwargs in [
+        ("get_transactions_for_past_month", dict(start_date=datetime(2026, 11, 1), end_date=datetime(2026, 11, 30))),
+        ("get_transactions_updated_since", dict(updated_after=datetime(2026, 11, 1))),
+        ("get_transactions_with_filter", dict(filter_criteria=SplitwiseTransactionFilter())),
+    ]:
+        transactions = getattr(_service(), method)(**kwargs)[0]
+        assert 17 not in _ids(transactions) and 18 not in _ids(transactions), method
+        assert not any(t.is_payment for t in transactions), method
