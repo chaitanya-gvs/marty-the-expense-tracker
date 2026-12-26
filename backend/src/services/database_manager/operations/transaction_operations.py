@@ -1009,13 +1009,13 @@ class TransactionOperations:
                 insert_query = text("""
                     INSERT INTO transactions (
                         transaction_date, transaction_time, amount, split_share_amount,
-                        direction, transaction_type, is_shared, split_breakdown,
+                        direction, transaction_type, is_shared, split_breakdown, paid_by,
                         account, sub_category, tags, description, notes, reference_number,
                         related_mails, source_file, raw_data, transaction_group_id, transaction_source,
                         email_message_id, statement_confirmed
                     ) VALUES (
                         :transaction_date, :transaction_time, :amount, :split_share_amount,
-                        :direction, :transaction_type, :is_shared, :split_breakdown,
+                        :direction, :transaction_type, :is_shared, :split_breakdown, :paid_by,
                         :account, :sub_category, :tags, :description, :notes, :reference_number,
                         :related_mails, :source_file, :raw_data, :transaction_group_id, :transaction_source,
                         :email_message_id, :statement_confirmed

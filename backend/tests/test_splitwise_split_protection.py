@@ -62,3 +62,10 @@ def test_split_protection_does_not_block_other_expenses_in_the_batch():
     )
     assert updated == 1 and len(updates) == 1
     assert [t["reference_number"] for t in to_insert] == ["4"]
+
+
+def test_bulk_insert_statement_writes_paid_by():
+    """Newly inserted Splitwise rows must carry paid_by immediately, not only after a later update."""
+    import inspect
+    source = inspect.getsource(Ops.bulk_insert_transactions)
+    assert "split_breakdown, paid_by," in source and ":split_breakdown, :paid_by," in source
