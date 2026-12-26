@@ -69,7 +69,7 @@ class SplitwiseProcessorHelper:
                     data={"start_date": start_date.isoformat(), "end_date": end_date.isoformat(), "mode": "full"},
                 )
                 splitwise_transactions, deleted_expense_ids = self.splitwise_service.get_transactions_for_past_month(
-                    exclude_created_by_me=True,
+                    exclude_created_by_me=False,
                     include_only_my_transactions=True,
                     start_date=start_date,
                     end_date=end_date,
@@ -83,7 +83,7 @@ class SplitwiseProcessorHelper:
                 splitwise_transactions, deleted_expense_ids, _ = self.splitwise_service.get_transactions_updated_since(
                     updated_after=cursor,
                     updated_before=datetime.now(),
-                    exclude_created_by_me=True,
+                    exclude_created_by_me=False,
                     include_only_my_transactions=True,
                 )
 

@@ -36,7 +36,7 @@ class SplitwiseService:
     
     def get_transactions_for_past_month(
         self, 
-        exclude_created_by_me: bool = True,
+        exclude_created_by_me: bool = False,
         include_only_my_transactions: bool = True,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None
@@ -45,7 +45,10 @@ class SplitwiseService:
         Get transactions from the past month where the user is involved.
         
         Args:
-            exclude_created_by_me: If True, exclude transactions created by the current user
+            exclude_created_by_me: If True, exclude transactions created by the current user.
+                Defaults to False: who *created* an expense says nothing about who paid
+                (e.g. aggregated trip expenses entered on behalf of a group), so every
+                expense the user is involved in is ingested regardless of creator.
             include_only_my_transactions: If True, only include transactions where the user is involved
         
         Returns:
@@ -99,7 +102,7 @@ class SplitwiseService:
         self,
         updated_after: datetime,
         updated_before: Optional[datetime] = None,
-        exclude_created_by_me: bool = True,
+        exclude_created_by_me: bool = False,
         include_only_my_transactions: bool = True,
     ) -> Tuple[List[ProcessedSplitwiseTransaction], List[int], Optional[datetime]]:
         """

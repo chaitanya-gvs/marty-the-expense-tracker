@@ -92,7 +92,7 @@ class SplitwiseTransactionFilter(BaseModel):
     """Filter criteria for Splitwise transactions."""
     start_date: Optional[datetime] = None
     end_date: Optional[datetime] = None
-    exclude_created_by_me: bool = True
+    exclude_created_by_me: bool = False  # creator != payer; ingest by involvement
     include_only_my_transactions: bool = True
     min_amount: Optional[float] = None
     max_amount: Optional[float] = None
