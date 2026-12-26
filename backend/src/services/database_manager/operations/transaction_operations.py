@@ -1351,6 +1351,7 @@ class TransactionOperations:
             # Create mapping of splitwise_id to transaction_id
             existing_transaction_ids = {}
             processed_ids = set()
+            live_row_counts: Dict[str, int] = {}
 
             for row in existing_rows:
                 # Try to get splitwise_id from reference_number or raw_data
@@ -1377,9 +1378,23 @@ class TransactionOperations:
                 if splitwise_id:
                     existing_transaction_ids[splitwise_id] = str(row.id)
                     processed_ids.add(splitwise_id)
+                    live_row_counts[splitwise_id] = live_row_counts.get(splitwise_id, 0) + 1
+
+            # Several live rows share one Splitwise id only when the user split the expense;
+            # the children keep the original id. Updating "the" row would overwrite one child
+            # with the original's description/amount, and inserting would add another copy.
+            split_ids = {sid for sid, n in live_row_counts.items() if n > 1}
+            if split_ids:
+                logger.info(
+                    "Leaving %s user-split Splitwise expense(s) untouched: %s",
+                    len(split_ids),
+                    sorted(split_ids),
+                )
 
             # Update existing transactions and collect new ones
             for splitwise_id, transaction in splitwise_id_to_transaction.items():
+                if splitwise_id in split_ids:
+                    continue
                 if splitwise_id in existing_transaction_ids:
                     # Update existing transaction
                     transaction_id = existing_transaction_ids[splitwise_id]
