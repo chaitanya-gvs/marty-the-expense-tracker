@@ -928,6 +928,18 @@ class TransactionOperations:
                 splitwise_transactions = [t for t in transactions if t.get('account', '').lower() == 'splitwise']
                 non_splitwise_transactions = [t for t in transactions if t.get('account', '').lower() != 'splitwise']
 
+                # Deleted Splitwise rows are tombstones: never resurrect or update them.
+                # They fall out of this list, so they are counted as skipped below.
+                if splitwise_transactions:
+                    splitwise_transactions, tombstoned = await TransactionOperations._drop_tombstoned_splitwise(
+                        session, splitwise_transactions
+                    )
+                    if tombstoned:
+                        logger.info(
+                            f"Skipped {len(tombstoned)} Splitwise transaction(s) that were previously deleted: "
+                            + ", ".join(str(TransactionOperations._extract_splitwise_id(t)) for t in tombstoned)
+                        )
+
                 splitwise_to_insert = []
 
                 # Handle Splitwise transactions with upsert if enabled
@@ -1024,6 +1036,87 @@ class TransactionOperations:
                 result["errors"].append(f"Bulk insert failed: {e}")
                 logger.error("Bulk insert failed", exc_info=True)
                 return result
+
+    @staticmethod
+    def _splitwise_ids_from_row(reference_number: Any, raw_data: Any) -> set:
+        """All Splitwise expense ids (as strings) that a stored transaction row refers to."""
+        ids = set()
+        ref = str(reference_number).strip() if reference_number is not None else ""
+        if ref and ref.lower() not in ("nan", "none"):
+            try:
+                ids.add(str(int(ref)))
+            except (ValueError, TypeError):
+                pass
+        if raw_data:
+            if isinstance(raw_data, str):
+                try:
+                    raw_data = json.loads(raw_data)
+                except json.JSONDecodeError:
+                    raw_data = None
+            if isinstance(raw_data, dict):
+                for key in ("id", "external_id", "splitwise_id"):
+                    if key in raw_data:
+                        try:
+                            ids.add(str(int(raw_data[key])))
+                        except (ValueError, TypeError):
+                            pass
+        return ids
+
+    @staticmethod
+    def _partition_tombstoned(
+        transactions: List[Dict[str, Any]], rows: List[Any]
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """
+        Split incoming Splitwise transactions into (kept, dropped-as-tombstoned).
+
+        A Splitwise id is a tombstone when the user (or Splitwise) soft-deleted every local
+        row for it. If any live row for the id exists it is NOT a tombstone, so that row is
+        still found and updated by the normal upsert path.
+        `rows` are existing rows exposing reference_number, raw_data and is_deleted.
+        """
+        live: set = set()
+        dead: set = set()
+        for row in rows:
+            ids = TransactionOperations._splitwise_ids_from_row(row.reference_number, row.raw_data)
+            (dead if row.is_deleted else live).update(ids)
+        tombstoned = dead - live
+
+        kept: List[Dict[str, Any]] = []
+        dropped: List[Dict[str, Any]] = []
+        for transaction in transactions:
+            splitwise_id = TransactionOperations._extract_splitwise_id(transaction)
+            if splitwise_id is not None and str(splitwise_id) in tombstoned:
+                dropped.append(transaction)
+            else:
+                kept.append(transaction)
+        return kept, dropped
+
+    @staticmethod
+    async def _drop_tombstoned_splitwise(
+        session: AsyncSession, transactions: List[Dict[str, Any]]
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Drop incoming Splitwise transactions whose id only exists as soft-deleted rows."""
+        splitwise_ids = sorted({
+            str(i) for i in (TransactionOperations._extract_splitwise_id(t) for t in transactions)
+            if i is not None
+        })
+        if not splitwise_ids:
+            return transactions, []
+
+        placeholders = ",".join(f":id_{i}" for i in range(len(splitwise_ids)))
+        query = text(f"""
+            SELECT reference_number, raw_data, is_deleted
+            FROM transactions
+            WHERE LOWER(account) = 'splitwise'
+              AND (
+                reference_number IN ({placeholders})
+                OR raw_data::jsonb->>'id' IN ({placeholders})
+                OR raw_data::jsonb->>'external_id' IN ({placeholders})
+              )
+        """)
+        params = {f"id_{i}": sid for i, sid in enumerate(splitwise_ids)}
+        result = await session.execute(query, params)
+        return TransactionOperations._partition_tombstoned(transactions, result.fetchall())
 
     @staticmethod
     async def _filter_duplicate_transactions(
