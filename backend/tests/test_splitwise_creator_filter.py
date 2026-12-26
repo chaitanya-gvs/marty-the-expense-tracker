@@ -1,8 +1,10 @@
-"""Splitwise ingestion must not drop expenses just because the current user created them.
+"""Splitwise ingestion is decided by who PAID, never by who created the expense.
 
 Creating an expense in Splitwise says nothing about who paid: aggregated trip
-expenses are often entered by one person on behalf of the group. What matters is
-whether the user is involved (has a share), regardless of creator.
+expenses are often entered by one person on behalf of the group. Expenses the
+user paid already appear in their bank/card statements, so importing them would
+double-count; expenses someone else paid exist in no statement and must be
+ingested - whoever created them.
 """
 from datetime import datetime
 from unittest.mock import patch
@@ -38,10 +40,14 @@ def _expense(expense_id, created_by, my_paid, my_owed, friend_paid, friend_owed,
 
 # created by me, a friend actually paid -> real spend with no bank record
 CREATED_BY_ME_FRIEND_PAID = _expense(10, ME, 0, 500, 1000, 500)
-# created by me, I paid -> still ingested; user resolves overlap with statements later
+# created by me, I paid -> already in my statements, must NOT be ingested
 CREATED_BY_ME_I_PAID = _expense(11, ME, 1000, 500, 0, 500)
-# created by a friend
+# created by a friend, friend paid
 CREATED_BY_FRIEND = _expense(12, FRIEND, 0, 300, 600, 300)
+# created by a friend, but I paid -> in my statements, must NOT be ingested
+CREATED_BY_FRIEND_I_PAID = _expense(15, FRIEND, 900, 300, 0, 600)
+# created by me, split payers but the friend paid the larger part -> ingested
+CREATED_BY_ME_FRIEND_PAID_MOST = _expense(16, ME, 200, 500, 800, 500)
 # created by me but deleted in Splitwise -> must stay out and be reported as deleted
 CREATED_BY_ME_DELETED = _expense(13, ME, 100, 50, 0, 50, deleted_at=datetime(2026, 11, 13))
 # created by me, I'm not part of it -> not mine
@@ -55,6 +61,8 @@ ALL = [
     CREATED_BY_ME_FRIEND_PAID,
     CREATED_BY_ME_I_PAID,
     CREATED_BY_FRIEND,
+    CREATED_BY_FRIEND_I_PAID,
+    CREATED_BY_ME_FRIEND_PAID_MOST,
     CREATED_BY_ME_DELETED,
     CREATED_BY_ME_NOT_INVOLVED,
 ]
@@ -73,25 +81,25 @@ def _ids(transactions):
     return sorted(t.splitwise_id for t in transactions)
 
 
-def test_full_sync_default_includes_expenses_created_by_me():
+def test_full_sync_ingests_by_payer_not_creator():
     transactions, deleted = _service().get_transactions_for_past_month(
         start_date=datetime(2026, 11, 1), end_date=datetime(2026, 11, 30)
     )
-    assert _ids(transactions) == [10, 11, 12]
+    assert _ids(transactions) == [10, 12, 16]
     assert deleted == [13]
 
 
-def test_incremental_sync_default_includes_expenses_created_by_me():
+def test_incremental_sync_ingests_by_payer_not_creator():
     transactions, deleted, _ = _service().get_transactions_updated_since(
         updated_after=datetime(2026, 11, 1)
     )
-    assert _ids(transactions) == [10, 11, 12]
+    assert _ids(transactions) == [10, 12, 16]
     assert deleted == [13]
 
 
-def test_filter_default_includes_expenses_created_by_me():
+def test_filter_sync_ingests_by_payer_not_creator():
     transactions, _ = _service().get_transactions_with_filter(SplitwiseTransactionFilter())
-    assert _ids(transactions) == [10, 11, 12]
+    assert _ids(transactions) == [10, 12, 16]
 
 
 def test_exclusion_is_still_available_when_explicitly_requested():
@@ -100,7 +108,7 @@ def test_exclusion_is_still_available_when_explicitly_requested():
         start_date=datetime(2026, 11, 1),
         end_date=datetime(2026, 11, 30),
     )
-    assert _ids(transactions) == [12]
+    assert _ids(transactions) == [12]  # creator exclusion layered on top of the payer rule
 
 
 def test_orchestrator_passes_no_creator_exclusion():
@@ -110,3 +118,11 @@ def test_orchestrator_passes_no_creator_exclusion():
 
     source = inspect.getsource(splitwise_processor_helper)
     assert "exclude_created_by_me=True" not in source
+
+
+def test_paid_by_is_recorded_for_ingested_rows():
+    transactions, _ = _service().get_transactions_for_past_month(
+        start_date=datetime(2026, 11, 1), end_date=datetime(2026, 11, 30)
+    )
+    paid_by = {t.splitwise_id: t.paid_by for t in transactions}
+    assert paid_by == {10: "Friend", 12: "Friend", 16: "Friend"}

@@ -45,10 +45,10 @@ class SplitwiseService:
         Get transactions from the past month where the user is involved.
         
         Args:
-            exclude_created_by_me: If True, exclude transactions created by the current user.
-                Defaults to False: who *created* an expense says nothing about who paid
-                (e.g. aggregated trip expenses entered on behalf of a group), so every
-                expense the user is involved in is ingested regardless of creator.
+            exclude_created_by_me: If True, additionally exclude transactions created by the
+                current user. Defaults to False: who *created* an expense says nothing about
+                who paid. Whether to ingest is decided by payer in _process_transaction
+                (expenses the user paid are skipped; expenses others paid are ingested).
             include_only_my_transactions: If True, only include transactions where the user is involved
         
         Returns:
@@ -206,6 +206,14 @@ class SplitwiseService:
             
             # Skip if user has no share (shouldn't happen due to filtering, but safety check)
             if my_share == 0.0:
+                return None
+
+            # Ingest by PAYER, never by creator. If the user is the primary payer the money
+            # left their own bank/card/cash, so it is already in their statements and
+            # importing it would double-count. Expenses someone else paid for exist in no
+            # statement, so those are what Splitwise ingestion is for - whoever created them.
+            if paid_by == "me":
+                logger.debug(f"Skipping Splitwise expense {expense.id}: paid by current user (in statements)")
                 return None
             
             # Determine if this is a payment transaction
