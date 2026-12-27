@@ -82,6 +82,34 @@ export function SharedExpenseEditor({ transaction, isOpen, isLoading = false, on
   const filteredParticipants = allParticipants.filter(
     p => p.name !== "me" && p.name.toLowerCase().includes(search.toLowerCase())
   );
+  // Keyboard cursor in the "Add participant" list
+  const [activeIdx, setActiveIdx] = useState(0);
+  useEffect(() => setActiveIdx(0), [search, addOpen]);
+
+  const toggleParticipant = (name: string) => {
+    const idx = entries.findIndex(entry => entry.participant === name);
+    if (idx !== -1) {
+      removeParticipant(idx);
+      setSelectedParticipants(prev => prev.filter(sp => sp !== name));
+    } else {
+      setEntries(prev => [...prev, { participant: name, amount: mode === "custom" ? 0 : null }]);
+      setSelectedParticipants(prev => [...prev, name]);
+    }
+  };
+
+  const handleParticipantListKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (filteredParticipants.length === 0) return;
+      e.preventDefault();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      setActiveIdx(i => (i + step + filteredParticipants.length) % filteredParticipants.length);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      const p = filteredParticipants[activeIdx];
+      if (p) toggleParticipant(p.name);
+    }
+  };
 
   useEffect(() => {
     if (transaction.split_breakdown) {
@@ -204,7 +232,7 @@ export function SharedExpenseEditor({ transaction, isOpen, isLoading = false, on
   const remaining = getRemainingAmount();
 
   return (
-    <Modal open={isOpen} onClose={onClose} size="lg">
+    <Modal open={isOpen} onClose={onClose} onSubmit={handleSave} size="lg">
       <Modal.Header
         icon={<Users className="h-4 w-4" />}
         title="Share Expenses"
@@ -347,7 +375,7 @@ export function SharedExpenseEditor({ transaction, isOpen, isLoading = false, on
                     {/* Card content — slides left on hover to reveal trash */}
                     <div className={cn(
                       "flex items-center gap-3 px-3 py-2.5 bg-muted/30 transition-transform duration-200 ease-out",
-                      canDelete && "group-hover:-translate-x-14"
+                      canDelete && "group-hover:-translate-x-14 group-has-[button:focus-visible]:-translate-x-14"
                     )}>
                       <ParticipantAvatar name={entry.participant} />
 
@@ -393,7 +421,8 @@ export function SharedExpenseEditor({ transaction, isOpen, isLoading = false, on
                       <button
                         type="button"
                         onClick={() => removeParticipant(index)}
-                        className="absolute right-0 inset-y-0 w-14 flex items-center justify-center bg-destructive/90 hover:bg-destructive translate-x-full group-hover:translate-x-0 transition-transform duration-200 ease-out rounded-r-lg"
+                        aria-label={`Remove ${displayName}`}
+                        className="absolute right-0 inset-y-0 w-14 flex items-center justify-center bg-destructive/90 hover:bg-destructive translate-x-full group-hover:translate-x-0 focus-visible:translate-x-0 transition-transform duration-200 ease-out rounded-r-lg"
                       >
                         <Trash2 className="h-4 w-4 text-white" />
                       </button>
@@ -431,30 +460,31 @@ export function SharedExpenseEditor({ transaction, isOpen, isLoading = false, on
                   placeholder="Search participants…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
+                  onKeyDown={handleParticipantListKeyDown}
                   className="border-0 focus-visible:ring-0 h-10 text-sm bg-transparent px-0 shadow-none"
                 />
               </div>
-              <div className="max-h-[220px] overflow-y-auto p-1">
+              <div className="max-h-[220px] overflow-y-auto p-1" role="listbox" aria-multiselectable="true">
                 {filteredParticipants.length === 0 ? (
                   <p className="py-4 text-xs text-center text-muted-foreground">No participants found</p>
                 ) : (
-                  filteredParticipants.map(p => {
+                  filteredParticipants.map((p, pIdx) => {
                     const isAdded = entries.some(e => e.participant === p.name);
                     return (
                       <div
                         key={p.id}
+                        role="option"
+                        aria-selected={isAdded}
+                        ref={pIdx === activeIdx ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
                         onMouseDown={(e) => {
                           e.preventDefault();
-                          if (isAdded) {
-                            const idx = entries.findIndex(entry => entry.participant === p.name);
-                            if (idx !== -1) removeParticipant(idx);
-                            setSelectedParticipants(prev => prev.filter(sp => sp !== p.name));
-                          } else {
-                            setEntries(prev => [...prev, { participant: p.name, amount: mode === "custom" ? 0 : null }]);
-                            setSelectedParticipants(prev => [...prev, p.name]);
-                          }
+                          toggleParticipant(p.name);
                         }}
-                        className="flex items-center gap-2.5 px-2 py-1.5 rounded-sm cursor-pointer hover:bg-accent hover:text-accent-foreground select-none"
+                        onMouseEnter={() => setActiveIdx(pIdx)}
+                        className={cn(
+                          "flex items-center gap-2.5 px-2 py-1.5 rounded-sm cursor-pointer hover:bg-accent hover:text-accent-foreground select-none",
+                          pIdx === activeIdx && "bg-accent text-accent-foreground"
+                        )}
                       >
                         <div className={cn(
                           "flex h-4 w-4 items-center justify-center rounded-sm border flex-shrink-0",
