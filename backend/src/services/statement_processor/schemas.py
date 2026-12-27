@@ -98,8 +98,11 @@ class CashbackSBICreditCard(BaseModel):
         "'Date' = transaction date in DD Mon YY format (e.g. '01 May 26'). "
         "'Transaction Details' = full transaction description. "
         "'Amount (INR)' = amount followed by Cr or Dr (e.g. '1548.00 Cr', '299.00 Dr'). "
-        "Include ONLY rows that have a valid date and a non-zero amount. "
-        "Do NOT include section headers, summary rows, or rows where Date contains text instead of a date."
+        "Include ONLY rows that have a non-zero amount. "
+        "IMPORTANT: fee, tax and interest lines are printed WITHOUT a date of their own, directly under a dated row "
+        "(e.g. 'FORGN CURR MARKUP DB (EXCL TAX 7.88)', 'IGST DB @ 18.00%', 'ANNUAL FEE CHARGED', 'GST ON CARD FEE'). "
+        "These are real charges: include every one of them as its own row, using the Date of the nearest dated row above it. "
+        "Do NOT include section headers or summary rows."
     ))
 
 
