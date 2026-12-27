@@ -507,7 +507,9 @@ export function SharedExpenseEditor({ transaction, isOpen, isLoading = false, on
                   <button
                     type="button"
                     onMouseDown={(e) => { e.preventDefault(); setAddOpen(false); setSearch(""); }}
-                    className="text-xs text-primary hover:underline"
+                    // Keyboard activation (Tab to it, then Enter/Space) fires click, not mousedown
+                    onClick={() => { setAddOpen(false); setSearch(""); }}
+                    className="text-xs text-primary hover:underline focus-visible:underline focus-visible:outline-none"
                   >
                     Done
                   </button>
