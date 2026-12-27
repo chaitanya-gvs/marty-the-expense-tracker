@@ -325,6 +325,11 @@ export function useTransactionKeyboardNav(
       ) {
         return;
       }
+      // An overlay (split / group / share modal, dialog, alert) is open: the keyboard belongs to it,
+      // not to the table behind it.
+      if (document.querySelector('[aria-modal="true"], [role="dialog"], [role="alertdialog"]')) {
+        return;
+      }
       handleKeyboardNavigation(e);
     };
 

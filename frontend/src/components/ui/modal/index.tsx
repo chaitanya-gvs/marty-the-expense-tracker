@@ -11,6 +11,8 @@ export type ModalSize = "sm" | "md" | "lg";
 export interface ModalProps {
   open: boolean;
   onClose: () => void;
+  /** Called on Ctrl/Cmd+Enter, so every overlay can be confirmed from the keyboard. */
+  onSubmit?: () => void;
   size?: ModalSize;
   role?: "dialog" | "alertdialog";
   initialFocusRef?: React.RefObject<HTMLElement>;
@@ -50,9 +52,26 @@ const variantColors: Record<string, { bg: string; text: string }> = {
   share: { bg: "bg-[#6366f1]/20", text: "text-[#6366f1]" },
 };
 
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+// Open modals, oldest first. Only the topmost one reacts to the keyboard.
+const openModalStack: symbol[] = [];
+
+function getFocusable(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+    (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden"
+  );
+}
+
+// Popups rendered in portals (select lists, autocomplete suggestions, popovers) belong to the modal
+// even though they live outside its DOM node.
+const PORTAL_POPUP = '[data-radix-popper-content-wrapper], [role="listbox"], [role="menu"], [cmdk-root]';
+
 export function Modal({
   open,
   onClose,
+  onSubmit,
   size = "md",
   role = "dialog",
   initialFocusRef,
@@ -70,36 +89,104 @@ export function Modal({
   useEffect(() => {
     if (open) {
       previousFocus.current = document.activeElement as HTMLElement;
+      const panel = modalRef.current;
 
-      // Focus initial element or first focusable element
-      const focusTarget = initialFocusRef?.current || modalRef.current?.querySelector<HTMLElement>(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-      );
+      // A field inside the modal may already have taken focus (e.g. an autofocused input): keep it.
+      if (panel && panel.contains(document.activeElement)) return;
 
-      focusTarget?.focus();
+      // Otherwise focus the requested element, else the first form field, else the first focusable.
+      const focusable = panel ? getFocusable(panel) : [];
+      const firstField = focusable.find((el) => /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName));
+      const focusTarget = initialFocusRef?.current || firstField || focusable[0];
+
+      focusTarget?.focus({ preventScroll: true });
     } else {
       // Restore focus when modal closes
       previousFocus.current?.focus();
     }
   }, [open, initialFocusRef]);
 
+  const stackId = useRef(Symbol("modal"));
+  // Latest onClose without re-running the effect (that would reshuffle the open-modal stack on every render).
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const onSubmitRef = useRef(onSubmit);
+  onSubmitRef.current = onSubmit;
+
   useEffect(() => {
+    if (!open) return;
+    const id = stackId.current;
+    openModalStack.push(id);
+
+    const isTopmost = () => openModalStack[openModalStack.length - 1] === id;
+
+    // Bubble phase: a field that uses Escape itself (closing its suggestion list) stops it first.
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && isTopmost() && !e.defaultPrevented) onCloseRef.current();
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && open) {
-        onClose();
+      if (!isTopmost()) return;
+
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && onSubmitRef.current) {
+        e.preventDefault();
+        onSubmitRef.current();
+        return;
+      }
+
+      // Keep Tab inside the modal: wrap at the ends and pull focus back if it escaped to the page behind.
+      if (e.key === "Tab") {
+        const panel = modalRef.current;
+        if (!panel) return;
+        const active = document.activeElement as HTMLElement | null;
+        if (active?.closest(PORTAL_POPUP)) return;
+
+        const items = getFocusable(panel);
+        if (items.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = items[0];
+        const last = items[items.length - 1];
+        const inside = !!active && panel.contains(active);
+
+        if (!inside) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus({ preventScroll: true });
+        } else if (e.shiftKey && active === first) {
+          e.preventDefault();
+          last.focus({ preventScroll: true });
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus({ preventScroll: true });
+        }
       }
     };
 
-    if (open) {
-      document.addEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = "hidden";
-    }
+    // If something outside the modal grabs focus (e.g. a click on the page behind), bring it back.
+    const handleFocusIn = (e: FocusEvent) => {
+      if (!isTopmost()) return;
+      const panel = modalRef.current;
+      const target = e.target as HTMLElement | null;
+      if (!panel || !target || panel.contains(target) || target.closest(PORTAL_POPUP)) return;
+      if (target.closest('[aria-modal="true"], [role="dialog"], [role="alertdialog"]')) return;
+      getFocusable(panel)[0]?.focus({ preventScroll: true });
+    };
+
+    document.addEventListener("keydown", handleKeyDown, true);
+    document.addEventListener("keydown", handleEscape);
+    document.addEventListener("focusin", handleFocusIn);
+    document.body.style.overflow = "hidden";
 
     return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = "";
+      document.removeEventListener("keydown", handleKeyDown, true);
+      document.removeEventListener("keydown", handleEscape);
+      document.removeEventListener("focusin", handleFocusIn);
+      const at = openModalStack.indexOf(id);
+      if (at >= 0) openModalStack.splice(at, 1);
+      if (openModalStack.length === 0) document.body.style.overflow = "";
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!mounted) return null;
 

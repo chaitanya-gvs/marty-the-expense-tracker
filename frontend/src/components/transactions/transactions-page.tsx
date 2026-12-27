@@ -37,7 +37,9 @@ function getDefaultDateRange() {
   return { start: fmt(lastMonthStart), end: fmt(lastMonthEnd) };
 }
 
-// Load filters from localStorage or use defaults
+const FILTERS_KEY = 'transaction-filters';
+
+// Default filters (the saved ones are restored after mount)
 function getInitialFilters(): TransactionFiltersType {
   return { date_range: getDefaultDateRange() };
 }
@@ -84,23 +86,32 @@ export function TransactionsPage() {
   const [sort, setSort] = useState<TransactionSort | undefined>();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isWorkflowOpen, setIsWorkflowOpen] = useState(false);
+  const filtersRestored = useRef(false);
 
-  // Restore filters from localStorage after mount (must be client-only to avoid hydration mismatch)
+  // Filters are per tab: each tab keeps its own in sessionStorage, so refreshing a tab never picks up
+  // what another tab last set. localStorage only remembers the most recent filters to seed a NEW tab.
+  // (Restore is client-only to avoid a hydration mismatch.)
   useEffect(() => {
     try {
-      const saved = localStorage.getItem('transaction-filters');
+      const saved = sessionStorage.getItem(FILTERS_KEY) ?? localStorage.getItem(FILTERS_KEY);
       if (saved) setFilters(JSON.parse(saved));
     } catch {
       // ignore
     }
   }, []);
 
-  // Persist filters to localStorage whenever they change
   useEffect(() => {
+    // Don't overwrite the saved filters with the defaults on the first render, before they're restored.
+    if (!filtersRestored.current) {
+      filtersRestored.current = true;
+      return;
+    }
     try {
-      localStorage.setItem('transaction-filters', JSON.stringify(filters));
+      const serialized = JSON.stringify(filters);
+      sessionStorage.setItem(FILTERS_KEY, serialized);
+      localStorage.setItem(FILTERS_KEY, serialized);
     } catch {
-      // Swallow localStorage write errors silently
+      // Swallow storage write errors silently
     }
   }, [filters]);
 

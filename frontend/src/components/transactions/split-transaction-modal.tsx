@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useSplitTransaction } from "@/hooks/use-transactions";
 import { useCategories } from "@/hooks/use-categories";
 import { Transaction } from "@/lib/types";
+import { apiClient } from "@/lib/api/client";
 import { toast } from "sonner";
 import { Plus, Trash2, Split, Check } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/format-utils";
@@ -102,6 +103,8 @@ export function SplitTransactionModal({
 
   const [parts, setParts] = useState<SplitPart[]>(makeDefaultParts);
   const [keepOriginal, setKeepOriginal] = useState(true);
+  // The part whose description field takes focus (the first on open, the newest after "Add part").
+  const [focusPartId, setFocusPartId] = useState("1");
 
   const splitTransaction = useSplitTransaction();
   const { data: categories = [] } = useCategories();
@@ -144,6 +147,7 @@ export function SplitTransactionModal({
     if (isOpen) {
       setParts(makeDefaultParts());
       setKeepOriginal(true);
+      setFocusPartId("1");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, transaction]);
@@ -160,6 +164,21 @@ export function SplitTransactionModal({
         subcategory: transaction.subcategory || "",
       },
     ]);
+    setFocusPartId(newId);
+  };
+
+  // Picking a remembered description also brings its usual category, like the group window does.
+  const applySuggestedCategory = async (partId: string, description: string) => {
+    try {
+      const prediction = await apiClient.predictCategory(description);
+      if (prediction.data?.name) {
+        setParts((current) =>
+          current.map((p) => (p.id === partId ? { ...p, category: prediction.data!.name } : p))
+        );
+      }
+    } catch {
+      // No suggestion available: keep the current category.
+    }
   };
 
   const removePart = (id: string) => {
@@ -211,7 +230,7 @@ export function SplitTransactionModal({
     : null;
 
   return (
-    <Modal open={isOpen} onClose={onClose} size="lg">
+    <Modal open={isOpen} onClose={onClose} onSubmit={handleSplit} size="lg">
       <Modal.Header
         icon={<Split className="h-4 w-4" />}
         title="Split Transaction"
@@ -325,6 +344,9 @@ export function SplitTransactionModal({
                       value={part.description}
                       onValueChange={(val) => updatePart(part.id, "description", val)}
                       onSave={(val) => updatePart(part.id, "description", val ?? "")}
+                      onSuggestionSelected={(val) => applySuggestedCategory(part.id, val)}
+                      autoFocus={part.id === focusPartId}
+                      suggestOnFocus={false}
                       placeholder={`Part ${index + 1} description`}
                       className="h-9 bg-muted/50 border-border/50 text-sm"
                     />
