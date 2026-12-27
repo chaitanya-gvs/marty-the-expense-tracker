@@ -94,7 +94,7 @@ export function GroupExpenseModal({
   if (!isOpen) return null;
 
   return (
-    <Modal open={isOpen} onClose={onClose} size="lg">
+    <Modal open={isOpen} onClose={onClose} onSubmit={handleGroupExpense} size="lg">
       <Modal.Header
         icon={<Layers className="h-4 w-4" />}
         title="Group Expense"
@@ -160,6 +160,17 @@ export function GroupExpenseModal({
             onValueChange={setDescription}
             placeholder="Enter a description for the grouped expense"
             onSave={async (val) => setDescription(val ?? "")}
+            onSuggestionSelected={async (val) => {
+              // Picking a remembered description also fills in its usual category.
+              try {
+                const prediction = await apiClient.predictCategory(val);
+                if (prediction.data?.name) setCategory(prediction.data.name);
+              } catch {
+                // No suggestion available: keep the current category.
+              }
+            }}
+            autoFocus={false}
+            suggestOnFocus={false}
           />
         </FieldRow>
 
