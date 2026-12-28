@@ -66,7 +66,7 @@ After recreating, put it in the volume and restart:
 
 ```bash
 docker compose cp ~/master.key backend:/app/data/master.key
-docker compose exec -u root backend chown appuser:appgroup /app/data/master.key
+docker compose run --rm -u root backend chown appuser:appgroup /app/data/master.key
 docker compose restart backend
 ```
 
