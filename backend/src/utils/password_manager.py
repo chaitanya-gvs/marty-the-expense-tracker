@@ -9,6 +9,7 @@ from typing import Optional
 
 from src.services.database_manager import get_account_by_email
 from src.utils.logger import get_logger
+from src.utils.secret_box import decrypt
 
 logger = get_logger(__name__)
 
@@ -23,7 +24,7 @@ class BankPasswordManager:
             account = await get_account_by_email(sender_email)
             if account:
                 logger.info(f"Found matching account: {account.get('nickname', account.get('bank_name'))}")
-                return account.get("statement_password")
+                return decrypt(account["statement_password"])
             logger.warning(f"No account found for sender: {sender_email}")
             return None
         except Exception as e:

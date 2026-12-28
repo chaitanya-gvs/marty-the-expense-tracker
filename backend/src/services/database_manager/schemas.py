@@ -60,7 +60,10 @@ class AccountRow(TypedDict, total=False):
     nickname: Optional[str]
     notes: Optional[str]
     statement_sender: Optional[str]
-    statement_password: Optional[str]
+    statement_password: Optional[str]  # encrypted; never return from an API
+    slug: str
+    parser_key: Optional[str]
+    statement_match: Optional[str]
     last_statement_date: Optional[str]
     last_processed_at: Optional[str]
     credit_limit: Optional[str]

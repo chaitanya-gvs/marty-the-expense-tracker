@@ -19,6 +19,7 @@ from src.apis.routes.splitwise_routes import router as splitwise_router
 from src.apis.routes.email_ingestion_routes import router as email_ingestion_router
 from src.apis.routes.review_queue_routes import router as review_queue_router
 from src.apis.routes.budget_routes import router as budget_router
+from src.services.accounts import passwords
 from src.utils.auth_deps import get_current_user
 from src.utils.logger import get_logger, setup_logging
 from src.utils.settings import get_settings
@@ -37,6 +38,9 @@ async def lifespan(app: FastAPI):
     # Re-run after all imports complete so agentic_doc's basicConfig(force=True)
     # does not wipe our RotatingFileHandler.
     setup_logging()
+
+    # Fails startup on a missing or wrong encryption key.
+    await passwords.prepare_statement_passwords()
 
     _scheduler = AsyncIOScheduler()
 

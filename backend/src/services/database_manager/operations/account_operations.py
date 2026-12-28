@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from sqlalchemy import text
 
 from ..connection import get_session_factory
 from src.utils.logger import get_logger
+from src.utils.secret_box import PREFIX, decrypt, encrypt, is_encrypted
 
 logger = get_logger(__name__)
 
@@ -27,7 +28,8 @@ class AccountOperations:
                             last_statement_date, last_processed_at, credit_limit,
                             available_credit, due_date, billing_cycle_start,
                             is_active, created_at, updated_at,
-                            alert_sender, alert_last_processed_at
+                            alert_sender, alert_last_processed_at,
+                            slug, parser_key, statement_match
                         FROM accounts
                         WHERE is_active = true
                         ORDER BY account_type, bank_name
@@ -116,6 +118,67 @@ class AccountOperations:
             )
             row = result.fetchone()
             return dict(row._mapping) if row else None
+
+    @staticmethod
+    async def get_account_by_slug(slug: str) -> Optional[dict]:
+        """Get account by slug, including inactive ones (their history remains)."""
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            result = await session.execute(
+                text("SELECT * FROM accounts WHERE slug = :slug"), {"slug": slug}
+            )
+            row = result.fetchone()
+            return dict(row._mapping) if row else None
+
+    @staticmethod
+    async def get_encrypted_password_sample() -> Optional[str]:
+        """One encrypted statement password, or None if none is encrypted."""
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            result = await session.execute(
+                text("""
+                    SELECT statement_password FROM accounts
+                    WHERE starts_with(statement_password, :prefix)
+                    LIMIT 1
+                """), {"prefix": PREFIX}
+            )
+            return result.scalar_one_or_none()
+
+    @staticmethod
+    async def encrypt_plaintext_passwords() -> int:
+        """Encrypt every plaintext statement password; returns how many."""
+        return await AccountOperations._rewrite_passwords(
+            lambda stored: encrypt(stored) if stored and not is_encrypted(stored) else stored
+        )
+
+    @staticmethod
+    async def decrypt_stored_passwords() -> int:
+        """Reverse of encrypt_plaintext_passwords, for rolling back to old code."""
+        return await AccountOperations._rewrite_passwords(decrypt)
+
+    @staticmethod
+    async def _rewrite_passwords(convert: Callable[[str], str]) -> int:
+        """Apply ``convert`` to all stored passwords in one transaction."""
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            result = await session.execute(
+                text("SELECT id, statement_password FROM accounts")
+            )
+            changed = 0
+            for account_id, stored in result.fetchall():
+                new = convert(stored)
+                if new == stored:
+                    continue
+                await session.execute(
+                    text("""
+                        UPDATE accounts
+                        SET statement_password = :password, updated_at = CURRENT_TIMESTAMP
+                        WHERE id = :account_id
+                    """), {"password": new, "account_id": account_id}
+                )
+                changed += 1
+            await session.commit()
+            return changed
 
     @staticmethod
     async def update_last_statement_date(account_id: str, statement_date) -> bool:
