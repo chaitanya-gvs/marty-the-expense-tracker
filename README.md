@@ -7,7 +7,7 @@ A personal expense-tracking application that ingests transactions from bank stat
 ## Features
 
 - **Transactions:** List with filters, sorting, infinite scroll, inline edits, bulk updates, soft delete, splits (equal/custom), group expenses and transfers, refund/reversal linking, transfer and refund suggestions, category prediction, field-value autocomplete.
-- **Statement workflow:** Run a pipeline job that pulls statement PDFs from Gmail, unlocks them, extracts rows (agentic-doc / LandingAI + standardization), writes to PostgreSQL, and uploads artifacts to Google Cloud Storage. Progress is streamed over **Server-Sent Events (SSE)**.
+- **Statement workflow:** Run a pipeline job that pulls statement PDFs from Gmail, unlocks them, extracts rows (LandingAI or a model you choose, [setup guide](docs/models-setup.md)), checks them against the statement's printed totals, writes to PostgreSQL, and uploads artifacts to Google Cloud Storage. Progress is streamed over **Server-Sent Events (SSE)**.
 - **Settlements:** Compute who owes whom from shared transactions using `split_breakdown` JSON on each transaction (see [backend README](backend/README.md)).
 - **Participants & Splitwise:** Manage people in splits; optional Splitwise IDs on participants. Live Splitwise friend/expense proxy endpoints for the UI.
 - **Categories & tags:** Hierarchical categories and tags with CRUD and search; used across the transaction UI.
@@ -58,8 +58,7 @@ flowchart LR
 - **Optional (feature-dependent):**
   - Google Cloud project + bucket + service account for GCS uploads.
   - A Google OAuth client for email ingestion, connected in the app under **Settings → Gmail** ([setup guide](docs/gmail-setup.md)).
-  - `OPENAI_API_KEY` for LLM usage in the pipeline.
-  - `VISION_AGENT_API_KEY` (LandingAI / agentic-doc) for PDF extraction.
+  - A key for statement extraction: `VISION_AGENT_API_KEY` (LandingAI), or a model provider or own endpoint set up under **Settings → Models** ([setup guide](docs/models-setup.md)).
   - `SPLITWISE_API_KEY` for Splitwise HTTP API routes and workflow sync.
 
 ## Quick start
@@ -120,12 +119,16 @@ Full tables: [backend/README.md](backend/README.md), [frontend/README.md](fronte
 
 Connect Gmail under **Settings → Gmail**; [docs/gmail-setup.md](docs/gmail-setup.md) covers the Google Cloud setup, the encryption key (back it up) and rolling back. `GOOGLE_*` credentials in `.env` keep working.
 
+## Models
+
+Statements are extracted by LandingAI or a model you choose; [docs/models-setup.md](docs/models-setup.md) covers setup, the privacy of statements, held statements and rolling back.
+
 ## Key workflows
 
 ### Statement processing (high level)
 
 1. **Trigger:** `POST /api/workflow/run` with mode and date options (see OpenAPI).
-2. **Pipeline:** Gmail → download PDF → unlock with per-account password → page filter → **agentic-doc** extraction → CSV → optional GCS upload → **TransactionStandardizer** → PostgreSQL; **StatementProcessingLog** tracks per-file status.
+2. **Pipeline:** Gmail → download PDF → unlock with per-account password → page filter → extraction → CSV → check against printed totals (a statement that does not add up is [held](docs/models-setup.md#held-statements)) → GCS upload → **TransactionStandardizer** → PostgreSQL; **StatementProcessingLog** tracks per-file status.
 3. **Progress:** `GET /api/workflow/{job_id}/stream` (SSE) for live events; `GET /api/workflow/{job_id}/status` for polling.
 
 Implementation entry: [backend/src/services/orchestrator/statement_workflow.py](backend/src/services/orchestrator/statement_workflow.py).
@@ -156,7 +159,7 @@ Balances are computed in Python from transactions that carry `split_breakdown` (
 |---------|-----------------|
 | DB connection errors | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`; PostgreSQL running; database created |
 | Alembic vs app mismatch | [backend/alembic.ini](backend/alembic.ini) `sqlalchemy.url` must point at the same DB you configure in `.env` (Alembic uses sync `postgresql://`; the app uses async `postgresql+asyncpg://` built from `DB_*`) |
-| Statement extraction fails | `VISION_AGENT_API_KEY`, PDF unlock password on `accounts`, Gmail connection under **Settings → Gmail** |
+| Statement extraction fails | The connection and model under **Settings → Models**, PDF unlock password on `accounts`, Gmail connection under **Settings → Gmail** |
 | Splitwise errors | `SPLITWISE_API_KEY` set for routes that instantiate [SplitwiseAPIClient](backend/src/services/splitwise_processor/client.py) |
 
 ## License

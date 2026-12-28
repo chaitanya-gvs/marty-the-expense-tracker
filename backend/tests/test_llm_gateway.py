@@ -280,6 +280,14 @@ def test_cost_is_reported_when_known(calls, monkeypatch):
     assert ask(Connection("custom", None, "http://models.local/v1")).cost_usd is None
 
 
+def test_unusable_reply_still_reports_its_cost(calls, monkeypatch):
+    monkeypatch.setattr(litellm, "completion_cost", lambda **kwargs: 0.25)
+    calls.respond = lambda kwargs: reply("not json")
+    with pytest.raises(LLMError) as caught:
+        ask(Connection("openai", SECRET))
+    assert caught.value.cost_usd == 0.25
+
+
 def test_unpriced_model_has_no_cost(calls, monkeypatch):
     def unknown(**kwargs):
         raise ValueError("no price")

@@ -25,6 +25,38 @@ logger = get_logger(__name__)
 RECORD_RETRY_SECONDS = (1, 5)
 
 
+async def check_extraction(
+    standardizer: Any, csv_file: str, unlocked_pdf: str, account_slug: str, parser_key: str,
+    log_extra: Optional[Dict[str, Any]] = None,
+) -> Reconciliation:
+    """
+    Compare the rows that would be saved with the statement's printed totals.
+
+    Whatever cannot be read or standardized counts as nothing, so it fails
+    the check. Raising instead would pay for the extraction again on every run.
+    """
+    try:
+        # The same steps as when the CSV is read back from cloud storage to be saved.
+        standardized = await standardizer.process_with_dynamic_method(
+            pd.read_csv(csv_file), account_slug, Path(csv_file).name
+        )
+        rows = standardized.to_dict("records")
+    except Exception:
+        logger.error(f"Could not standardize {Path(csv_file).name}", exc_info=True, extra=log_extra)
+        rows = []
+    try:
+        totals = await asyncio.to_thread(read_totals, unlocked_pdf, parser_key)
+    except Exception:
+        logger.error(f"Could not read the totals of {Path(csv_file).name}", exc_info=True, extra=log_extra)
+        totals = None
+
+    check = reconcile(rows, totals)
+    # A CSV always has rows. None left is a failure, even if the statement says nothing moved.
+    if all(row.get("_skip_reason") for row in rows):
+        check = replace(check, ok=False, reason="parse_failed")
+    return check
+
+
 class StatementExtractorHelper:
     """Handles PDF unlocking and data extraction for a single bank statement."""
 
@@ -353,32 +385,9 @@ class StatementExtractorHelper:
     async def _check(
         self, csv_file: str, unlocked_pdf: str, account_slug: str, parser_key: str
     ) -> Reconciliation:
-        """
-        Compare the rows that would be saved with the statement's printed totals.
-
-        Whatever cannot be read or standardized counts as nothing, so it fails
-        the check. Raising instead would pay for the extraction again on every run.
-        """
-        try:
-            # The same steps as when the CSV is read back from cloud storage to be saved.
-            standardized = await self.transaction_standardizer.process_with_dynamic_method(
-                pd.read_csv(csv_file), account_slug, Path(csv_file).name
-            )
-            rows = standardized.to_dict("records")
-        except Exception:
-            logger.error(f"Could not standardize {Path(csv_file).name}", exc_info=True, extra=self.log_extra())
-            rows = []
-        try:
-            totals = await asyncio.to_thread(read_totals, unlocked_pdf, parser_key)
-        except Exception:
-            logger.error(f"Could not read the totals of {Path(csv_file).name}", exc_info=True, extra=self.log_extra())
-            totals = None
-
-        check = reconcile(rows, totals)
-        # A CSV always has rows. None left is a failure, even if the statement says nothing moved.
-        if all(row.get("_skip_reason") for row in rows):
-            check = replace(check, ok=False, reason="parse_failed")
-        return check
+        return await check_extraction(
+            self.transaction_standardizer, csv_file, unlocked_pdf, account_slug, parser_key, self.log_extra()
+        )
 
     async def _ensure_log(
         self, log_key: str, statement_data: Dict[str, Any], job_id: Optional[str]

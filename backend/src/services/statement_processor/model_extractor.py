@@ -61,7 +61,7 @@ class ModelExtractor(StatementExtractor):
             completion = self._complete(filtered_path, schema)
         except LLMError as error:
             logger.warning(f"{self.provider} could not extract {pdf_path.name}: {error}")
-            return {**result, "error": str(error), "error_kind": error.kind}
+            return {**result, "error": str(error), "error_kind": error.kind, "cost_usd": error.cost_usd}
         finally:
             if filtered_path != pdf_path:
                 filtered_path.unlink(missing_ok=True)

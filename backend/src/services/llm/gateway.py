@@ -88,9 +88,10 @@ class Capabilities:
 
 
 class LLMError(Exception):
-    def __init__(self, kind: ErrorKind, message: str):
+    def __init__(self, kind: ErrorKind, message: str, cost_usd: float | None = None):
         super().__init__(message)
         self.kind: ErrorKind = kind
+        self.cost_usd = cost_usd  # set when a reply was paid for but cannot be used
 
 
 def _reject_landingai(provider: str) -> None:
@@ -209,11 +210,13 @@ def complete_structured(
         # Raised outside the handler so the provider's exception is not chained.
         raise failure
 
-    return Completion(
-        data=_parse(response, schema),
-        cost_usd=_cost(response, connection, model_id),
-        model=model,
-    )
+    cost = _cost(response, connection, model_id)
+    try:
+        data = _parse(response, schema)
+    except LLMError as error:
+        error.cost_usd = cost
+        raise
+    return Completion(data=data, cost_usd=cost, model=model)
 
 
 class _Probe(BaseModel):

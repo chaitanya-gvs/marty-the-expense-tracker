@@ -161,6 +161,12 @@ def test_every_input_refused_stops_after_three_and_reports_the_last(model, pdf):
     assert not pdf.with_name("axis_20261214_filtered.pdf").exists()
 
 
+def test_unusable_reply_keeps_its_cost(monkeypatch, pdf):
+    error = LLMError("bad_response", "The model's reply was cut off", cost_usd=0.02)
+    monkeypatch.setattr(model_extractor, "complete_structured", MagicMock(side_effect=error))
+    assert _model_extractor().extract_from_pdf(str(pdf), PARSER, "axis")["cost_usd"] == 0.02
+
+
 @pytest.mark.parametrize("kind", ["auth", "not_found", "rate_limit", "connection", "bad_response"])
 def test_other_errors_do_not_try_another_input(model, pdf, kind):
     model.error = LLMError(kind, "Model call failed")
