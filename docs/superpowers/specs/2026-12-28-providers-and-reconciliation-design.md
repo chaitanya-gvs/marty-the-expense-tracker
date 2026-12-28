@@ -130,6 +130,12 @@ Run the check over statements already processed, using their stored CSVs and PDF
 This needs no model calls. Any bank whose correct statements fail (EMI lines, fees
 left out of rows, rounding) is fixed before the check can hold anything.
 
+- **Money out and money in are each checked, not only the net change.** Changed
+  during the build: on some real statements the closing balance equals the
+  opening one, so a net-only check passed with no rows at all. Where the statement
+  prints totals (or, for SBI savings, where they can be summed from its own
+  table), extracted debits and credits must each match within ₹1.
+
 ## Testing providers
 
 - One provider at a time: Gemini, then OpenAI, then Anthropic.
