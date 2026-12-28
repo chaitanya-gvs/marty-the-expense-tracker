@@ -22,7 +22,6 @@ from dotenv import load_dotenv
 backend_path = Path(__file__).parent.parent.parent.parent
 sys.path.insert(0, str(backend_path))
 
-from src.utils.filename_utils import nickname_to_schema_key
 from src.services.statement_processor.schemas import BANK_STATEMENT_MODELS
 from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
 from src.services.statement_processor.pdf_page_filter import PDFPageFilter
@@ -52,87 +51,6 @@ class DocumentExtractor:
         
 
     
-    def _get_schema_from_filename(self, filename: str, account_nickname: str = None):
-        """
-        Determine the appropriate extraction schema based on the account nickname.
-        
-        Args:
-            filename: PDF filename (for logging purposes)
-            account_nickname: The actual account nickname from database (e.g., "Axis Atlas Credit Card")
-            
-        Returns:
-            The appropriate Pydantic model class, or None if no match found
-        """
-        try:
-            if not account_nickname:
-                logger.warning(f"No account nickname provided for filename: {filename}")
-                return None
-            
-            logger.info(f"Using account nickname: {account_nickname} for filename: {filename}")
-            
-            # Map account nickname to schema
-            schema = self._map_nickname_to_schema(account_nickname)
-            if schema:
-                logger.info(f"Matched schema '{schema.__name__}' for nickname: {account_nickname}")
-                return schema
-            else:
-                logger.warning(f"No schema mapping found for nickname: {account_nickname}")
-                return None
-                
-        except Exception as e:
-            logger.error("Error determining schema from nickname", exc_info=True)
-            return None
-    
-    def _extract_account_nickname_from_filename(self, filename: str) -> Optional[str]:
-        """Extract account nickname from normalized filename"""
-        try:
-            # Remove file extension and _unlocked suffix
-            base_name = Path(filename).stem
-            if base_name.endswith('_unlocked'):
-                base_name = base_name[:-9]  # Remove '_unlocked'
-            
-            # Extract nickname (everything before the last underscore which should be the date)
-            parts = base_name.split('_')
-            if len(parts) >= 2:
-                # Join all parts except the last one (which should be the date)
-                nickname = '_'.join(parts[:-1])
-                return nickname
-            
-            return None
-            
-        except Exception as e:
-            logger.error("Error extracting nickname from filename", exc_info=True)
-            return None
-    
-    def _map_nickname_to_schema(self, nickname: str):
-        """Map account nickname to appropriate extraction schema"""
-        nickname_lower = nickname.lower()
-        
-        # Remove "account" or "credit card" from the end to get the schema key
-        schema_key = nickname_lower
-        if schema_key.endswith(" credit card"):
-            schema_key = schema_key[:-12]  # Remove " credit card"
-        elif schema_key.endswith(" account"):
-            schema_key = schema_key[:-8]   # Remove " account"
-        
-        # Convert to schema key format (replace spaces with underscores)
-        schema_key = schema_key.replace(" ", "_")
-        
-        # Check if the schema exists in BANK_STATEMENT_MODELS
-        if schema_key in BANK_STATEMENT_MODELS:
-            logger.info(f"Mapped nickname '{nickname}' to schema key '{schema_key}'")
-            return BANK_STATEMENT_MODELS[schema_key]
-        # Alias: "sbi" (from nickname "SBI") -> sbi_savings
-        if schema_key == "sbi":
-            return BANK_STATEMENT_MODELS["sbi_savings"]
-
-        logger.warning(f"No schema found for nickname '{nickname}' (derived key: '{schema_key}')")
-        return None
-
-    def _get_schema_key(self, account_nickname: str) -> Optional[str]:
-        """Return the canonical schema key for an account nickname (e.g. 'sbi_savings')."""
-        return nickname_to_schema_key(account_nickname) or None
-
     def _parse_table_to_dataframe(self, table_data: str) -> pd.DataFrame:
         """
         Parse a table returned by LandingAI extract() into a pandas DataFrame.
@@ -215,13 +133,14 @@ class DocumentExtractor:
             logger.warning("Markdown table parse failed", exc_info=True)
             return pd.DataFrame()
     
-    def extract_from_pdf(self, pdf_path: str, account_nickname: str = None, save_results: bool = True, email_date: str = None) -> Dict[str, Any]:
+    def extract_from_pdf(self, pdf_path: str, parser_key: str, account_slug: str, save_results: bool = True, email_date: str = None) -> Dict[str, Any]:
         """
         Extract structured data from a PDF bank statement using agentic-doc
         
         Args:
             pdf_path: Path to the PDF file
-            account_nickname: The account nickname from database for schema selection
+            parser_key: Selects the extraction schema and page filter
+            account_slug: Names the extracted CSV
             save_results: Whether to save results to file
             email_date: Email date for determining the correct month folder
         
@@ -237,14 +156,14 @@ class DocumentExtractor:
 
             # Extract data using LandingAI ADE
             logger.info("Starting extraction with LandingAI ADE...")
-            extraction_result = self._extract_with_agentic_doc(pdf_path, account_nickname)
+            extraction_result = self._extract_with_agentic_doc(pdf_path, parser_key)
             
             if not extraction_result.get("success"):
                 return extraction_result
             
             # Save results if requested (only CSV in temp directory)
             if save_results:
-                saved_path = self._save_extraction_csv_only(extraction_result, pdf_path, account_nickname, email_date)
+                saved_path = self._save_extraction_csv_only(extraction_result, pdf_path, account_slug, email_date)
                 extraction_result["saved_path"] = saved_path
             
             # Add metadata
@@ -264,24 +183,22 @@ class DocumentExtractor:
                 "error": str(e)
             }
     
-    def _extract_with_agentic_doc(self, pdf_path: Path, account_nickname: str = None) -> Dict[str, Any]:
+    def _extract_with_agentic_doc(self, pdf_path: Path, parser_key: str) -> Dict[str, Any]:
         """Extract data using the LandingAI ADE library"""
         filtered_path: Optional[Path] = None
         try:
             logger.info("Calling LandingAI ADE parse function...")
 
-            # Automatically determine the extraction schema based on account nickname
-            extraction_schema = self._get_schema_from_filename(pdf_path.name, account_nickname)
+            extraction_schema = BANK_STATEMENT_MODELS.get(parser_key)
             if not extraction_schema:
-                raise Exception(f"No extraction schema found for account nickname: {account_nickname}")
+                raise Exception(f"No extraction schema for parser key: {parser_key}")
 
             logger.info(f"Using extraction schema: {extraction_schema.__name__}")
 
             # Pre-filter pages to skip non-transaction pages (covers, ads, T&Cs)
-            schema_key = self._get_schema_key(account_nickname)
             page_filter = PDFPageFilter()
             parse_path, kept_pages = page_filter.filter_transaction_pages(
-                pdf_path, schema_key, ade_client=self.client
+                pdf_path, parser_key, ade_client=self.client
             )
             if parse_path != pdf_path:
                 filtered_path = parse_path  # track so we can clean up after parse
@@ -353,24 +270,14 @@ class DocumentExtractor:
                 filtered_path.unlink()
                 logger.debug(f"Cleaned up filtered PDF: {filtered_path.name}")
     
-    def _save_extraction_csv_only(self, extraction_result: Dict[str, Any], pdf_path: Path, account_nickname: str = None, email_date: str = None) -> Optional[str]:
+    def _save_extraction_csv_only(self, extraction_result: Dict[str, Any], pdf_path: Path, account_slug: str, email_date: str = None) -> Optional[str]:
         """Save extraction results as CSV only in extracted_data directory and upload to GCS"""
         try:
             # Use a temp directory — CSV is transient staging before GCS upload
             output_dir = Path(tempfile.mkdtemp())
             
-            # Generate output filename using account nickname if available
-            if account_nickname:
-                # {account}_{date} convention (no savings, credit card, account suffix)
-                nickname_clean = nickname_to_schema_key(account_nickname)
-                
-                # Extract date from PDF filename or use current date
-                date_str = self._extract_date_from_pdf_filename(pdf_path)
-                base_filename = f"{nickname_clean}_{date_str}"
-            else:
-                # Fallback to original method
-                timestamp = self._get_timestamp().replace(":", "-").replace(".", "-")
-                base_filename = f"{pdf_path.stem}_extracted_{timestamp}"
+            # {account}_{date} convention, date taken from the PDF filename
+            base_filename = f"{account_slug}_{self._extract_date_from_pdf_filename(pdf_path)}"
             
             # Parse HTML table and save as CSV only
             if extraction_result.get("table_data"):
@@ -383,7 +290,7 @@ class DocumentExtractor:
                     logger.info(f"Saved CSV table to: {csv_file}")
                     
                     # Upload CSV to GCS bucket
-                    csv_cloud_path = self._upload_csv_to_gcs(csv_file, account_nickname, pdf_path, email_date)
+                    csv_cloud_path = self._upload_csv_to_gcs(csv_file, account_slug, pdf_path, email_date)
                     if csv_cloud_path:
                         logger.info(f"☁️ Uploaded CSV to GCS: {csv_cloud_path}")
                         extraction_result["csv_cloud_path"] = csv_cloud_path
@@ -431,7 +338,7 @@ class DocumentExtractor:
             logger.error("Error extracting date from filename", exc_info=True)
             return datetime.now().strftime("%Y%m%d")
     
-    def _upload_csv_to_gcs(self, csv_file: Path, account_nickname: str = None, pdf_path: Path = None, email_date: str = None) -> Optional[str]:
+    def _upload_csv_to_gcs(self, csv_file: Path, account_slug: str = None, pdf_path: Path = None, email_date: str = None) -> Optional[str]:
         """Upload CSV file to GCS bucket with new directory structure"""
         try:
             if not csv_file.exists():
@@ -449,7 +356,7 @@ class DocumentExtractor:
                 cloud_path=cloud_path,
                 content_type="text/csv",
                 metadata={
-                    "account_nickname": account_nickname or "unknown",
+                    "account_slug": account_slug or "unknown",
                     "source_pdf": str(pdf_path) if pdf_path else "unknown",
                     "upload_timestamp": self._get_timestamp(),
                     "file_type": "extracted_csv"
@@ -524,65 +431,3 @@ document_extractor = DocumentExtractor()
 def get_document_extractor() -> DocumentExtractor:
     """Get the global document extractor instance"""
     return document_extractor
-
-
-if __name__ == "__main__":
-    """Test the document extraction with a real PDF file"""
-
-    # Test file path - Yes Bank statement unlocked
-    test_pdf = "/Users/chaitanya/Documents/Dev/personal-projects/expense-tracker/backend/data/statements/unlocked_statements/yes_bank_savings_account_20250904_unlocked.pdf"
-    
-    print("🚀 Testing Document Extraction with real PDF file")
-    print(f"📄 Test file: {test_pdf}")
-    print("-" * 60)
-    
-    try:
-        # Create extractor instance
-        extractor = DocumentExtractor()
-        
-        # Check if API key is available
-        if not extractor.api_key:
-            print("❌ VISION_AGENT_API_KEY not set. Please set the environment variable.")
-            exit(1)
-        
-        print("✅ API key found")
-        
-        # Test schema selection
-        print("\n🔍 Testing schema selection...")
-        schema = extractor._get_schema_from_filename(test_pdf)
-        if schema:
-            print(f"✅ Selected schema: {schema.__name__}")
-        else:
-            print("❌ No schema found for filename")
-            exit(1)
-        
-        # Extract data from PDF
-        print(f"\n📊 Extracting data from PDF...")
-        result = extractor.extract_from_pdf(test_pdf, save_results=True)
-        
-        if result.get("success"):
-            print("✅ Extraction successful!")
-            print(f"📋 Schema used: {result.get('extraction_schema')}")
-            print(f"📊 Table data length: {len(result.get('table_data', ''))} characters")
-            print(f"💾 JSON results saved to: {result.get('saved_path')}")
-            
-            # Show CSV and Excel file paths
-            if result.get("csv_file"):
-                print(f"📊 CSV table saved to: {result.get('csv_file')}")
-            if result.get("excel_file"):
-                print(f"📈 Excel table saved to: {result.get('excel_file')}")
-            
-            # Show a preview of the extracted table data
-            table_data = result.get("table_data", "")
-            if table_data:
-                print(f"\n📋 Table Data Preview (first 500 chars):")
-                print("-" * 40)
-                print(table_data[:500] + "..." if len(table_data) > 500 else table_data)
-                print("-" * 40)
-        else:
-            print("❌ Extraction failed!")
-            print(f"Error: {result.get('error')}")
-            
-    except Exception as e:
-        print(f"❌ Test failed with error: {e}")
-        traceback.print_exc()

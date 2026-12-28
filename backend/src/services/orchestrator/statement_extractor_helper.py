@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
-from src.services.database_manager.operations import AccountOperations, StatementLogOperations
+from src.services.database_manager.operations import StatementLogOperations
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -52,24 +52,12 @@ class StatementExtractorHelper:
         try:
             temp_file_path = statement_data["temp_file_path"]
             normalized_filename = statement_data["normalized_filename"]
-            sender_email = statement_data["sender_email"]
             log_key = statement_data.get("log_key") or normalized_filename.replace("_locked.pdf", "")
 
-            # Get account nickname from database
-            account_nickname = await AccountOperations.get_account_nickname_by_sender(sender_email)
-            if not account_nickname:
-                logger.error(
-                    f"No account nickname found for sender: {sender_email}",
-                    exc_info=True,
-                    extra=self.log_extra(),
-                )
-                self.emit(
-                    "extraction_failed", "extraction",
-                    f"No account nickname found for sender {sender_email}",
-                    level="error",
-                    data={"filename": normalized_filename, "sender": sender_email},
-                )
-                return None
+            account_id = statement_data["account_id"]
+            account_slug = statement_data["account_slug"]
+            parser_key = statement_data["parser_key"]
+            account_nickname = statement_data["account_nickname"]
 
             unlocked_path = None
 
@@ -132,9 +120,7 @@ class StatementExtractorHelper:
                     f"Unlocking {normalized_filename}",
                     data={"filename": normalized_filename, "account": account_nickname},
                 )
-                unlock_result = await self.unlock_pdf_async(
-                    temp_file_path, sender_email, account_nickname=account_nickname
-                )
+                unlock_result = await self.unlock_pdf_async(temp_file_path, account_id, account_slug)
                 if not unlock_result.get("success"):
                     logger.warning(f"Could not unlock PDF: {normalized_filename}", extra=self.log_extra())
                     self.emit(
@@ -172,7 +158,8 @@ class StatementExtractorHelper:
             )
             extraction_result = self.document_extractor.extract_from_pdf(
                 pdf_path=unlocked_path,
-                account_nickname=account_nickname,
+                parser_key=parser_key,
+                account_slug=account_slug,
                 save_results=True,
                 email_date=statement_data.get("email_date"),
             )

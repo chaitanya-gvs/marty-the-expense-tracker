@@ -139,6 +139,7 @@ async def test_alert_ingestion_service_emits_per_account_events():
 
     fake_account = {
         "id": "acc-1", "nickname": "Test Bank CC", "alert_sender": "alerts@test.bank",
+        "parser_key": "axis_atlas",
         "is_active": True, "alert_last_processed_at": None,
     }
 

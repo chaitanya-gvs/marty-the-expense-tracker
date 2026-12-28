@@ -17,6 +17,14 @@ logger = get_logger(__name__)
 class BankPasswordManager:
     """Manages passwords for bank statements by querying the accounts database."""
 
+    def get_password_for_account(self, account: dict) -> Optional[str]:
+        """The statement password of an already-resolved account."""
+        try:
+            return decrypt(account["statement_password"]) or None
+        except Exception:
+            logger.error("Could not decrypt the password of account %s", account.get("nickname"), exc_info=True)
+            return None
+
     async def get_password_for_sender_async(self, sender_email: str) -> Optional[str]:
         """Look up the statement password for a given sender email address."""
         logger.info(f"Looking up password for sender: {sender_email}")

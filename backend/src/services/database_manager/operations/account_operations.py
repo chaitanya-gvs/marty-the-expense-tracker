@@ -232,36 +232,8 @@ class AccountOperations:
             return result.rowcount > 0
 
     @staticmethod
-    async def get_account_nickname_by_sender(sender_email: str) -> Optional[str]:
-        """Get account nickname by statement sender email (handles comma-separated senders)"""
-        info = await AccountOperations.get_account_by_sender_email(sender_email)
-        return info.get("nickname") if info else None
-
-    @staticmethod
-    async def get_account_by_sender_email(sender_email: str) -> Optional[dict]:
-        """Get account id and nickname by statement sender email (handles comma-separated senders).
-
-        Matches by exact address after splitting each account's comma-separated
-        statement_sender on ',' — NOT a substring LIKE, which would wrongly match
-        e.g. "statements@axis.bank.in" against "cc.statements@axis.bank.in".
-
-        Returns a dict with ``id`` and ``nickname`` keys, or ``None`` if not found.
-        """
-        session_factory = get_session_factory()
-        async with session_factory() as session:
-            result = await session.execute(
-                text("SELECT id, nickname, statement_sender FROM accounts WHERE is_active = true")
-            )
-            email_lower = sender_email.strip().lower()
-            for row in result.fetchall():
-                senders = [s.strip().lower() for s in (row[2] or "").split(",")]
-                if email_lower in senders:
-                    return {"id": row[0], "nickname": row[1]}
-            return None
-
-    @staticmethod
     async def get_all_statement_senders() -> List[str]:
-        """Get all unique statement sender emails from active accounts"""
+        """Statement senders of active accounts that have a parser."""
         session_factory = get_session_factory()
         async with session_factory() as session:
             result = await session.execute(
@@ -271,6 +243,7 @@ class AccountOperations:
                     WHERE statement_sender IS NOT NULL
                     AND statement_sender != ''
                     AND is_active = true
+                    AND parser_key IS NOT NULL
                     ORDER BY statement_sender
                 """)
             )
@@ -279,7 +252,7 @@ class AccountOperations:
 
     @staticmethod
     async def get_statement_account_date_stats() -> dict:
-        """Aggregate last_statement_date across active statement-sender accounts.
+        """Aggregate last_statement_date across active statement-sender accounts that have a parser.
 
         Used by StatementWorkflow._calculate_date_range() to compute a
         data-driven search window. Returns a dict with:
@@ -303,6 +276,7 @@ class AccountOperations:
                         WHERE is_active = true
                           AND statement_sender IS NOT NULL
                           AND statement_sender != ''
+                          AND parser_key IS NOT NULL
                     """)
                 )
                 row = result.fetchone()
@@ -315,39 +289,6 @@ class AccountOperations:
         except Exception:
             logger.error("Failed to retrieve statement account date stats", exc_info=True)
             raise
-
-    @staticmethod
-    async def get_account_nickname_by_pattern(search_pattern: str) -> Optional[str]:
-        """Get account nickname by search pattern (partial match).
-        Tries exact pattern first, then pattern with underscores as wildcards for flexibility
-        with {account}_{date} filenames (e.g. yes_bank matches 'Yes Bank Savings').
-        """
-        session_factory = get_session_factory()
-        async with session_factory() as session:
-            result = await session.execute(
-                text("""
-                    SELECT nickname FROM accounts
-                    WHERE LOWER(nickname) LIKE LOWER(:pattern)
-                    AND is_active = true
-                    LIMIT 1
-                """), {"pattern": f"%{search_pattern}%"}
-            )
-            row = result.fetchone()
-            if row:
-                return row[0]
-            # Fallback: try with underscores as space/wildcard (yes_bank -> %yes%bank%)
-            alt_pattern = "%".join(search_pattern.split("_"))
-            result = await session.execute(
-                text("""
-                    SELECT nickname FROM accounts
-                    WHERE LOWER(nickname) LIKE LOWER(:pattern)
-                    AND is_active = true
-                    LIMIT 1
-                """), {"pattern": f"%{alt_pattern}%"}
-            )
-            row = result.fetchone()
-            return row[0] if row else None
-
 
 # Convenience functions for backward compatibility
 async def get_all_bank_accounts() -> List[dict]:

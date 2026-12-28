@@ -229,25 +229,11 @@ class TestStatementWorkflow:
     async def test_normalized_filename_generation(self):
         """Test normalized filename generation"""
         workflow = StatementWorkflow()
-        
-        # Mock the async function call
-        with patch('src.services.orchestrator.statement_workflow.AccountOperations.get_account_nickname_by_sender') as mock_get_nickname:
-            mock_get_nickname.return_value = "test_account"
-            
-            # Test primary account (no suffix)
-            filename = await workflow._generate_normalized_filename(
-                sender_email="test@bank.com",
-                email_date="2025-09-04T10:00:00Z",
-                original_filename="statement.pdf"
-            )
-            
-            assert "test_account" in filename
-            assert "20250904" in filename
-            assert filename.endswith("_locked.pdf")
-            assert filename == "test_account_20250904_locked.pdf"
-        
-        logger.info("✅ Normalized filename generation test passed")
-    
+
+        filename = workflow._generate_normalized_filename("test_account", "2025-09-04T10:00:00Z")
+
+        assert filename == "test_account_20250904_locked.pdf"
+
     @patch('src.services.orchestrator.statement_workflow.AccountOperations.get_all_statement_senders')
     async def test_workflow_dry_run(self, mock_get_senders):
         """Test workflow with mocked dependencies (dry run)"""

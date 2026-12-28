@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 
 from .transaction_standardizer import TransactionStandardizer
+from .data_standardizer_helper import _extract_search_pattern_from_csv_filename
+from src.services.database_manager.operations import AccountOperations
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -68,8 +70,12 @@ class CSVProcessor:
             logger.error(f"CSV file not found: {csv_path}")
             return pd.DataFrame()
         
-        # Use the transaction standardizer to process the single file
-        standardized_df = self.transaction_standardizer.process_csv_file(csv_file_path)
+        # The filename starts with the account's slug
+        slug = _extract_search_pattern_from_csv_filename(csv_file_path.name)
+        account = await AccountOperations.get_account_by_slug(slug)
+        standardized_df = self.transaction_standardizer.process_csv_file(
+            csv_file_path, (account or {}).get("parser_key")
+        )
         
         if not standardized_df.empty:
             logger.info(f"Successfully processed {len(standardized_df)} transactions from {csv_file_path.name}")
