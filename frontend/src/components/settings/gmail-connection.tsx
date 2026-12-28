@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AlertTriangle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -117,13 +117,13 @@ function ClientForm({ configured, redirectUri }: { configured: boolean; redirect
   );
 }
 
-function PasteRedirectForm() {
+function PasteRedirectForm({ onSettled }: { onSettled: () => void }) {
   const [address, setAddress] = useState("");
   const exchange = useExchangeGmailRedirect();
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    exchange.mutate(address, { onSuccess: () => setAddress("") });
+    exchange.mutate(address, { onSuccess: () => setAddress(""), onSettled });
   };
 
   return (
@@ -153,6 +153,7 @@ function PasteRedirectForm() {
 }
 
 export function GmailConnectionSettings() {
+  const router = useRouter();
   // Set by the backend when Google sends the browser back.
   const result = useSearchParams().get("result");
   const { data: status, isLoading, error } = useGmailStatus();
@@ -173,7 +174,13 @@ export function GmailConnectionSettings() {
 
   const paste = needsPaste(status.redirect_uri);
 
-  const startConnect = (slot: GmailSlot) =>
+  // The banner describes the last sign-in; drop it once something else happens.
+  const clearResult = () => {
+    if (result) router.replace("/settings?tab=gmail", { scroll: false });
+  };
+
+  const startConnect = (slot: GmailSlot) => {
+    clearResult();
     connect.mutate(slot, {
       // When the address has to be pasted back, this page stays open and
       // Google opens from a link instead.
@@ -181,6 +188,7 @@ export function GmailConnectionSettings() {
         if (!paste) window.location.assign(auth_url);
       },
     });
+  };
 
   const renderConnection = (connection: GmailConnection) => {
     const { slot, source } = connection;
@@ -264,7 +272,15 @@ export function GmailConnectionSettings() {
             {!status.client_configured && " Save an OAuth client below to connect one."}
           </p>
           {status.connections.map(renderConnection)}
-          {paste && <PasteRedirectForm />}
+          {paste && (
+            <PasteRedirectForm
+              onSettled={() => {
+                // The sign-in link is used up.
+                connect.reset();
+                clearResult();
+              }}
+            />
+          )}
         </CardContent>
       </Card>
 
@@ -277,7 +293,11 @@ export function GmailConnectionSettings() {
         description="Forget this connection? Any credentials in .env for this account apply again."
         confirmText="Disconnect"
         variant="destructive"
-        onConfirm={() => disconnecting && disconnect.mutate(disconnecting)}
+        onConfirm={() => {
+          if (!disconnecting) return;
+          clearResult();
+          disconnect.mutate(disconnecting);
+        }}
       />
     </>
   );

@@ -41,7 +41,7 @@ The default is `http://localhost:8000/api/gmail/callback`.
 
 | How you run it | What to use |
 |----------------|-------------|
-| On your own computer | The default. |
+| On your own computer | The default, with the setup under [On your own computer](#on-your-own-computer). |
 | On a server with a domain and HTTPS | `https://your-domain.example/api/gmail/callback`. Also set `FRONTEND_URL` to the address you open the app at. |
 | On a server without HTTPS | Keep the default. Google only accepts plain HTTP for localhost. |
 
@@ -50,11 +50,23 @@ the browser lands on a localhost page that does not load. Copy the whole address
 from the address bar into **Paste the address your browser ended up on**. (If
 something on your computer is already listening on port 8000, stop it first.)
 
-If you run the frontend locally with `NEXT_PUBLIC_APP_ENV=development`, its
-`/api` requests are proxied to a deployed backend (see
-[frontend/next.config.ts](../frontend/next.config.ts)), so you are then changing
-that deployment's connections. Point the rewrite at your own server, or set
-`NEXT_PUBLIC_API_URL` to your local backend.
+### On your own computer
+
+A frontend opened at `http://localhost:3000` sends its API requests to its own
+`/api`, which only reaches a backend through the rewrite in
+[frontend/next.config.ts](../frontend/next.config.ts). Run the backend and
+frontend from source (see the [README](../README.md#quick-start)) and:
+
+1. In `next.config.ts`, point the rewrite's `destination` at your own backend:
+   `http://localhost:8000/api/:path*`. Check this first: as shipped it points
+   at a hosted deployment, and you would be changing that one's connections.
+2. Keep `NEXT_PUBLIC_APP_ENV=development` in `frontend/.env.local`, which turns
+   the rewrite on.
+3. Restart `npm run dev`.
+
+A plain `docker compose up` does not work at `http://localhost:3000` as shipped:
+the frontend image is built without the rewrite, so `/api` requests there never
+reach the backend.
 
 ## Encryption key
 
@@ -69,11 +81,13 @@ encrypted in the database. The key is:
 cannot be read, and you have to enter every one of them again. The backend
 refuses to start with a key that does not match the data.
 
-To copy the key out of Docker:
+To copy the key out of Docker, to somewhere outside the repository:
 
 ```bash
-docker compose cp backend:/app/data/master.key ./master.key
+docker compose cp backend:/app/data/master.key ~/master.key
 ```
+
+Then move it to wherever you keep backups.
 
 To set the key yourself before first use, generate one with:
 
@@ -90,6 +104,33 @@ A backend run directly on the host and the Docker one that share a database
 
 With Docker, put `MARTY_SECRET_KEY` and `GMAIL_REDIRECT_URI` in the `.env` next
 to `docker-compose.yml`. Leave a variable out rather than setting it to nothing.
+
+### If the key is lost
+
+Restore `master.key` or `MARTY_SECRET_KEY` if you can. If it is gone, the
+encrypted values cannot be recovered; clear them so the backend starts, then
+enter them again. Back up the database first.
+
+```bash
+docker compose stop backend
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 --single-transaction' <<'SQL'
+DELETE FROM gmail_connections;
+DELETE FROM app_settings WHERE key IN ('gmail_client_id', 'gmail_client_secret');
+UPDATE accounts SET statement_password = '' WHERE starts_with(statement_password, 'enc:v1:');
+SQL
+docker compose start backend
+```
+
+Without Docker, stop the backend and run the same three statements with `psql`.
+If `MARTY_SECRET_KEY` is set to a wrong or malformed value, remove it or replace
+it with a new one before starting.
+
+Then enter again:
+
+- the OAuth client ID and secret under **Settings → Gmail** (unless they come
+  from `.env`);
+- each Gmail connection made in the app;
+- each account's statement password under **Settings → Accounts**.
 
 ## Rolling back to an older version
 

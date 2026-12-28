@@ -1,6 +1,9 @@
 # Secrets — never commit the server environment file
 .env
 
+# Encryption key copied out for backup
+master.key
+
 # macOS
 .DS_Store
 
