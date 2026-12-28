@@ -3,12 +3,109 @@ from __future__ import annotations
 from typing import Callable, List, Optional
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from ..connection import get_session_factory
+from src.services.accounts.keys import PARSER_KEYS, make_slug
 from src.utils.logger import get_logger
 from src.utils.secret_box import PREFIX, decrypt, encrypt, is_encrypted
 
 logger = get_logger(__name__)
+
+
+class AccountError(Exception):
+    """A change to an account that is refused; the message is safe to show."""
+
+    status_code = 422
+
+
+class AccountNotFoundError(AccountError):
+    status_code = 404
+
+
+class AccountConflictError(AccountError):
+    status_code = 409
+
+
+# Columns that create_account and update_account may write.
+_EDITABLE = (
+    "nickname", "bank_name", "account_type", "account_number", "statement_sender",
+    "statement_password", "alert_sender", "statement_match", "parser_key",
+    "billing_cycle_start",
+)
+
+
+def _addresses(account: dict) -> set[str]:
+    senders = (account.get("statement_sender") or "").split(",")
+    return {s.strip().lower() for s in senders if s.strip()}
+
+
+def _match(account: dict) -> str:
+    return (account.get("statement_match") or "").strip().lower()
+
+
+def _indistinct(account: dict, other: dict) -> bool:
+    """Whether a statement email could not be told to belong to one of the two."""
+    if not _addresses(account) & _addresses(other):
+        return False
+    return not _match(account) or not _match(other) or _match(account) == _match(other)
+
+
+def _check_account(account: dict, before: Optional[dict], others: List[dict]) -> None:
+    """
+    Raise if ``account`` (``before`` it was edited, None if new) is not allowed
+    alongside ``others``, which include inactive accounts.
+    """
+    nickname = account.get("nickname") or ""
+    if before is None or nickname != before.get("nickname"):
+        if nickname.lower() == "splitwise":
+            raise AccountError("'Splitwise' is reserved and cannot be used as a nickname")
+        # Inactive accounts count: their history is filed under the nickname.
+        if any((o.get("nickname") or "").strip().lower() == nickname.lower() for o in others):
+            raise AccountConflictError(f"An account named '{nickname}' already exists")
+
+    parser_key = account.get("parser_key")
+    if (before is None or parser_key != before.get("parser_key")) and parser_key is not None:
+        if parser_key not in PARSER_KEYS:
+            raise AccountError(f"Unknown parser key '{parser_key}'")
+
+    if not account.get("is_active", True):
+        return
+    if before is not None and (_addresses(account), _match(account)) == (_addresses(before), _match(before)):
+        return
+    for other in others:
+        if not other["is_active"] or not _indistinct(account, other):
+            continue
+        # Two accounts that already clashed are fixed one edit at a time.
+        if before is not None and _indistinct(before, other) and _match(account) and not _match(other):
+            continue
+        raise AccountConflictError(
+            f"'{other['nickname']}' receives statements from the same address; "
+            "give both accounts a different statement match"
+        )
+
+
+async def _lock_and_load(session) -> List[dict]:
+    """All accounts, with other account writes held off until this transaction ends."""
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtext('accounts'))"))
+    result = await session.execute(text("SELECT * FROM accounts"))
+    return [dict(row._mapping) for row in result.fetchall()]
+
+
+async def _rename_history(session, account_id, old: str, new: str) -> None:
+    """Move everything filed under the nickname ``old`` to ``new``."""
+    params = {"old": old, "new": new, "account_id": account_id}
+    for statement in (
+        "UPDATE transactions SET account = :new WHERE account = :old",
+        "UPDATE review_queue SET account = :new WHERE account = :old",
+        # Confirming a review item inserts raw_data, so it must carry the new name too.
+        """UPDATE review_queue
+           SET raw_data = jsonb_set(raw_data, '{account}', to_jsonb(CAST(:new AS text)))
+           WHERE raw_data->>'account' = :old""",
+        """UPDATE statement_processing_log SET account_nickname = :new
+           WHERE account_id = :account_id OR account_nickname = :old""",
+    ):
+        await session.execute(text(statement), params)
 
 
 class AccountOperations:
@@ -42,6 +139,105 @@ class AccountOperations:
         except Exception:
             logger.error("Failed to retrieve all accounts", exc_info=True)
             raise
+
+    @staticmethod
+    async def list_accounts(include_inactive: bool = False) -> List[dict]:
+        """Accounts for management screens, optionally with deactivated ones."""
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            result = await session.execute(
+                text("""
+                    SELECT * FROM accounts
+                    WHERE is_active = true OR :include_inactive
+                    ORDER BY account_type, bank_name, nickname
+                """), {"include_inactive": include_inactive}
+            )
+            return [dict(row._mapping) for row in result.fetchall()]
+
+    @staticmethod
+    async def create_account(fields: dict) -> dict:
+        """Insert an account, assigning its slug and encrypting the password."""
+        values = {column: fields.get(column) for column in _EDITABLE}
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            others = await _lock_and_load(session)
+            _check_account(values, None, others)
+            # 'splitwise' names the Splitwise source, not a bank account.
+            values["slug"] = make_slug(
+                values["nickname"], {o["slug"] for o in others} | {"splitwise"}
+            )
+            values["statement_password"] = encrypt(values["statement_password"])
+            columns = ", ".join(values)
+            placeholders = ", ".join(f":{column}" for column in values)
+            result = await session.execute(
+                text(f"""
+                    INSERT INTO accounts ({columns}, is_active)
+                    VALUES ({placeholders}, true)
+                    RETURNING *
+                """), values
+            )
+            row = dict(result.fetchone()._mapping)
+            await session.commit()
+            logger.info("Created account %s", row["slug"])
+            return row
+
+    @staticmethod
+    async def update_account(account_id, fields: dict) -> dict:
+        """
+        Change the given fields of an account. A new nickname is applied to the
+        account's history in the same transaction; the slug never changes.
+        """
+        changes = {column: fields[column] for column in _EDITABLE if column in fields}
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            accounts = await _lock_and_load(session)
+            before = next((a for a in accounts if str(a["id"]) == str(account_id)), None)
+            if before is None:
+                raise AccountNotFoundError("Account not found")
+            if not changes:
+                return before
+            others = [a for a in accounts if a is not before]
+            _check_account({**before, **changes}, before, others)
+            if "statement_password" in changes:
+                changes["statement_password"] = encrypt(changes["statement_password"])
+
+            old, new = before["nickname"], changes.get("nickname", before["nickname"])
+            try:
+                if old and new != old:
+                    await _rename_history(session, before["id"], old, new)
+                assignments = ", ".join(f"{column} = :{column}" for column in changes)
+                result = await session.execute(
+                    text(f"""
+                        UPDATE accounts SET {assignments}, updated_at = CURRENT_TIMESTAMP
+                        WHERE id = :account_id
+                        RETURNING *
+                    """), {**changes, "account_id": before["id"]}
+                )
+                row = dict(result.fetchone()._mapping)
+                await session.commit()
+            except IntegrityError:
+                # Unresolved review items are unique per account name.
+                logger.warning("Update of account %s violates a constraint", before["slug"])
+                raise AccountConflictError(
+                    f"History already filed under '{new}' clashes with this account's; "
+                    "choose another nickname or resolve the pending review items"
+                ) from None
+            logger.info("Updated account %s: %s", row["slug"], ", ".join(changes))
+            return row
+
+    @staticmethod
+    async def deactivate_account(account_id) -> bool:
+        """Hide an account from processing; its row and history remain."""
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            result = await session.execute(
+                text("""
+                    UPDATE accounts SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = :account_id
+                """), {"account_id": account_id}
+            )
+            await session.commit()
+            return result.rowcount > 0
 
     @staticmethod
     async def get_accounts_by_type(account_type: str) -> List[dict]:

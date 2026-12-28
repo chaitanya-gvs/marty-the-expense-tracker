@@ -8,6 +8,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from src.apis.routes.account_routes import router as account_router
 from src.apis.routes.auth_routes import router as auth_router
 from src.apis.routes.transaction_read_routes import router as transaction_read_router
 from src.apis.routes.transaction_write_routes import router as transaction_write_router
@@ -108,6 +109,7 @@ app.include_router(splitwise_router, prefix="/api/splitwise", dependencies=_auth
 app.include_router(email_ingestion_router, prefix="/api", dependencies=_auth)
 app.include_router(review_queue_router, prefix="/api", dependencies=_auth)
 app.include_router(budget_router, prefix="/api", dependencies=_auth)
+app.include_router(account_router, prefix="/api", dependencies=_auth)
 
 
 if __name__ == "__main__":
