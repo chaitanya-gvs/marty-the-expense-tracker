@@ -155,6 +155,93 @@ def test_nothing_found_is_a_failure(capsys):
     assert "No statements replayed" in out
 
 
+@pytest.mark.parametrize("folder", ["unlocked_statements", "extracted_data"])
+def test_failed_listing_fails_the_run(capsys, folder):
+    class Unlistable(FakeStorage):
+        def list_files(self, prefix=""):
+            if prefix == f"2025-12/{folder}/":
+                raise ConnectionError("unreachable")
+            return super().list_files(prefix)
+
+    files = _statement("2026-01", "yes_bank_savings_20260203")
+    code = replay.run(Unlistable(files), 2, today=TODAY)
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "2025-12: listing failed (ConnectionError: unreachable)" in out
+    assert "2025-12: no files" not in out
+    assert "yes_bank_savings: 1/1 matched" in out
+    assert "Listings failed: 1" in out
+
+
+def test_cloud_listing_raises_instead_of_returning_nothing():
+    class Client:
+        def list_blobs(self, bucket, prefix):
+            raise PermissionError("denied")
+
+    class Service:
+        client, bucket_name = Client(), "bucket"
+
+    with pytest.raises(PermissionError):
+        replay.CloudStorage(Service()).list_files("2026-01/extracted_data/")
+
+
+def test_cloud_storage_lists_and_downloads_through_the_service():
+    class Blob:
+        name = "2026-01/extracted_data/a.csv"
+
+    class Client:
+        def list_blobs(self, bucket, prefix):
+            assert (bucket, prefix) == ("bucket", "2026-01/extracted_data/")
+            return iter([Blob()])
+
+    class Service:
+        client, bucket_name = Client(), "bucket"
+
+        def download_file(self, cloud_path, local_file_path):
+            return {"success": True, "got": cloud_path}
+
+    storage = replay.CloudStorage(Service())
+    assert storage.list_files("2026-01/extracted_data/") == [{"name": Blob.name}]
+    assert storage.download_file("x", "y")["got"] == "x"
+
+
+def test_old_sbi_slug_is_the_sbi_savings_parser(capsys):
+    csv = f"Date,Description,Amount\n05/01/2026,{SECRET}/CR/,300.00\n05/01/2026,{SECRET}/DR/,100.00\n".encode()
+    _, out, _ = _run(_statement("2026-01", "sbi_20260203", csv=csv), capsys)
+    assert "2026-01 sbi 20260203 no_totals" in out  # replayed; the PDF is not an SBI one
+    assert "sbi_savings: 0/1 matched, 1 no_totals" in out
+
+
+def test_skipped_statements_are_counted(capsys):
+    files = {
+        **_statement("2026-01", "yes_bank_savings_20260203"),
+        **_statement("2026-01", "yes_bank_savings_20260204", csv=None),
+        "2026-01/extracted_data/splitwise_20260203.csv": b"date\n",
+    }
+    _, out, _ = _run(files, capsys)
+    assert "Skipped: 2 (1 no CSV, 1 no parser for this name)" in out
+
+
+def test_dir_copy_error_fails_only_that_statement(tmp_path, capsys, monkeypatch):
+    for day in ("20260203", "20260204"):
+        for name, data in _statement("2026-01", f"yes_bank_savings_{day}").items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+    copy = replay.shutil.copyfile
+
+    def copyfile(source, target):
+        if source.name == "yes_bank_savings_20260203.csv":
+            raise PermissionError("denied")
+        return copy(source, target)
+
+    monkeypatch.setattr(replay.shutil, "copyfile", copyfile)
+    assert replay.run(replay.LocalStorage(tmp_path), 1, today=TODAY) == 1
+    out = capsys.readouterr().out
+    assert "20260203 download_failed" in out
+    assert "20260204 matched" in out
+
+
 def test_downloads_are_removed(capsys):
     _, _, storage = _run(_statement("2026-01", "yes_bank_savings_20260203"), capsys)
     assert storage.downloaded_to and not any(p.exists() for p in storage.downloaded_to)

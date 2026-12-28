@@ -7,7 +7,8 @@ differ, never transaction descriptions.
 Run from backend/:
     poetry run python scripts/replay_reconciliation.py [--months N] [--dir PATH]
 
-Exit status is 0 only if at least one statement was replayed and all matched.
+Exit status is 0 only if at least one statement was replayed and all matched,
+and every month could be listed.
 """
 import argparse
 import logging
@@ -30,7 +31,7 @@ os.environ.setdefault("SECRETS_FILE", "configs/secrets/.env")
 
 import pandas as pd  # noqa: E402 - must come after path setup
 
-from src.services.accounts.keys import PARSER_KEYS  # noqa: E402
+from src.services.accounts.keys import PARSER_KEYS, parser_key_for_existing  # noqa: E402
 from src.services.orchestrator.transaction_standardizer import TransactionStandardizer  # noqa: E402
 from src.services.statement_processor.reconciliation import Reconciliation, reconcile  # noqa: E402
 from src.services.statement_processor.totals import read_totals  # noqa: E402
@@ -45,18 +46,35 @@ class LocalStorage:
         self.root = root
 
     def list_files(self, prefix: str = "") -> list[dict]:
-        return [{"name": f"{prefix}{p.name}"} for p in (self.root / prefix).glob("*") if p.is_file()]
+        folder = self.root / prefix  # iterdir, unlike glob, raises if it cannot be read
+        return [{"name": f"{prefix}{p.name}"} for p in folder.iterdir() if p.is_file()] if folder.exists() else []
 
     def download_file(self, cloud_path: str, local_file_path: str | Path) -> dict:
         Path(local_file_path).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(self.root / cloud_path, local_file_path)
+        try:
+            shutil.copyfile(self.root / cloud_path, local_file_path)
+        except OSError as e:
+            return {"success": False, "error": str(e)}
         return {"success": True}
+
+
+class CloudStorage:
+    """The bucket. The service's own list_files returns [] on an error, which would hide statements."""
+
+    def __init__(self, service):
+        self.service = service
+
+    def list_files(self, prefix: str = "") -> list[dict]:
+        return [{"name": b.name} for b in self.service.client.list_blobs(self.service.bucket_name, prefix=prefix)]
+
+    def download_file(self, cloud_path: str, local_file_path: str | Path) -> dict:
+        return self.service.download_file(cloud_path, local_file_path)
 
 
 def _cloud_storage():
     from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
 
-    return GoogleCloudStorageService()
+    return CloudStorage(GoogleCloudStorageService())
 
 
 def month_folders(months: int, today: date) -> list[str]:
@@ -130,33 +148,51 @@ def _figures(result: Reconciliation | None) -> str:
 
 def run(storage, months: int, today: date | None = None) -> int:
     reasons: dict[str, Counter] = {}
+    skipped: Counter = Counter()
+    failed_listings = 0
     with tempfile.TemporaryDirectory(prefix="replay-") as workdir:
         for month in month_folders(months, today or date.today()):
-            pdfs = _by_stem(storage, f"{month}/unlocked_statements/", ".pdf")
-            csvs = _by_stem(storage, f"{month}/extracted_data/", ".csv")
+            try:
+                pdfs = _by_stem(storage, f"{month}/unlocked_statements/", ".pdf")
+                csvs = _by_stem(storage, f"{month}/extracted_data/", ".csv")
+            except Exception as e:  # nothing from a statement can be in it
+                print(f"{month}: listing failed ({type(e).__name__}: {e})")
+                failed_listings += 1
+                continue
             if not pdfs and not csvs:
                 print(f"{month}: no files")
             for stem in sorted(pdfs.keys() | csvs.keys()):
                 match = _STEM.fullmatch(stem)
-                if not match or match["slug"] not in PARSER_KEYS:
+                slug = match["slug"] if match else None
+                # parser_key_for_existing knows the old names, such as "sbi".
+                parser_key = slug if slug in PARSER_KEYS else parser_key_for_existing(slug or "")
+                if not parser_key:
                     print(f"{month} {stem} skipped: no parser for this name")
+                    skipped["no parser for this name"] += 1
                     continue
-                slug, day = match["slug"], match["date"]
+                day = match["date"]
                 if stem not in pdfs or stem not in csvs:
-                    print(f"{month} {slug} {day} skipped: no {'PDF' if stem not in pdfs else 'CSV'}")
+                    missing = f"no {'PDF' if stem not in pdfs else 'CSV'}"
+                    print(f"{month} {slug} {day} skipped: {missing}")
+                    skipped[missing] += 1
                     continue
-                reason, result = _replay(storage, pdfs[stem], csvs[stem], slug, Path(workdir))
+                reason, result = _replay(storage, pdfs[stem], csvs[stem], parser_key, Path(workdir))
                 print(f"{month} {slug} {day} {reason} {_figures(result)}")
-                reasons.setdefault(slug, Counter())[reason] += 1
+                reasons.setdefault(parser_key, Counter())[reason] += 1
 
-    if not reasons:
+    if reasons:
+        print("\nPer bank:")
+        for parser_key, counts in sorted(reasons.items()):
+            failed = "".join(f", {n} {reason}" for reason, n in sorted(counts.items()) if reason != "matched")
+            print(f"{parser_key}: {counts['matched']}/{counts.total()} matched{failed}")
+    else:
         print("No statements replayed. Check the months, the directory or the storage credentials.")
-        return 1
-    print("\nPer bank:")
-    for slug, counts in sorted(reasons.items()):
-        failed = "".join(f", {n} {reason}" for reason, n in sorted(counts.items()) if reason != "matched")
-        print(f"{slug}: {counts['matched']}/{counts.total()} matched{failed}")
-    return 0 if all(set(counts) == {"matched"} for counts in reasons.values()) else 1
+    detail = ", ".join(f"{n} {why}" for why, n in sorted(skipped.items()))
+    print(f"Skipped: {skipped.total()}" + (f" ({detail})" if detail else ""))
+    if failed_listings:
+        print(f"Listings failed: {failed_listings}. Those months were not checked.")
+    all_matched = bool(reasons) and all(set(counts) == {"matched"} for counts in reasons.values())
+    return 0 if all_matched and not failed_listings else 1
 
 
 def main(argv: list[str] | None = None) -> int:
