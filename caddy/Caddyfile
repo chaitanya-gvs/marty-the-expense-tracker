@@ -7,7 +7,39 @@
 
 # caddy/Caddyfile
 
+# Access log, kept on the caddy_data volume so it survives container rebuilds.
+# Rotated at 20 MiB; up to 30 old files, none older than 90 days.
+# Cookie and Authorization headers are redacted by Caddy itself; the filter
+# below also hides the Gmail OAuth code and state.
+(access_log) {
+    log {
+        output file /data/logs/access.log {
+            roll_size 20MiB
+            roll_keep 30
+            roll_keep_for 2160h
+        }
+        format filter {
+            wrap json
+            fields {
+                request>uri query {
+                    replace code REDACTED
+                    replace state REDACTED
+                }
+                # The HTTP-to-HTTPS redirect repeats the query string here.
+                resp_headers>Location regexp "\?.*" "?REDACTED"
+            }
+        }
+    }
+}
+
+# Plain-HTTP requests, including scanners that use the bare IP or another host.
+:80 {
+    import access_log
+}
+
 expenses.chaitanya-gvs.com {
+    import access_log
+
     handle /api/* {
         reverse_proxy backend:8000
     }
