@@ -20,6 +20,8 @@ from src.apis.routes.splitwise_routes import router as splitwise_router
 from src.apis.routes.email_ingestion_routes import router as email_ingestion_router
 from src.apis.routes.review_queue_routes import router as review_queue_router
 from src.apis.routes.budget_routes import router as budget_router
+from src.apis.routes.gmail_routes import callback_router as gmail_callback_router
+from src.apis.routes.gmail_routes import router as gmail_router
 from src.services.accounts import passwords
 from src.services.email_ingestion import credential_store
 from src.utils.auth_deps import get_current_user
@@ -98,6 +100,8 @@ async def healthz():
 
 # Auth routes — public (no auth dependency)
 app.include_router(auth_router, prefix="/api")
+# Google redirects here; protected by the single-use OAuth state.
+app.include_router(gmail_callback_router, prefix="/api")
 
 # All other routes — protected
 _auth = [Depends(get_current_user)]
@@ -112,6 +116,7 @@ app.include_router(email_ingestion_router, prefix="/api", dependencies=_auth)
 app.include_router(review_queue_router, prefix="/api", dependencies=_auth)
 app.include_router(budget_router, prefix="/api", dependencies=_auth)
 app.include_router(account_router, prefix="/api", dependencies=_auth)
+app.include_router(gmail_router, prefix="/api", dependencies=_auth)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,19 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+# Google's codes for credentials it will keep rejecting. Anything else, such as a
+# gateway error page, may work on the next try.
+REJECTED_CODES = {"invalid_grant", "invalid_client", "invalid_scope"}
+
+
+def _oauth_error_code(error: RefreshError) -> str:
+    """The OAuth error code, from the response body or the "code: description" message."""
+    data = error.args[1] if len(error.args) > 1 else None
+    if isinstance(data, dict):
+        return str(data.get("error"))
+    return str(error.args[0]).split(":", 1)[0] if error.args else ""
+
+
 class TokenManager:
     """Advanced token management for Gmail authentication"""
     
@@ -54,11 +67,21 @@ class TokenManager:
     
     def _record_refresh_error(self, credentials: Credentials, error: RefreshError) -> None:
         """Flag the connection if Google rejected the token that is still current."""
-        stored = credential_store.get(self.account_id)
-        if error.retryable or stored is None or stored.refresh_token != credentials.refresh_token:
+        rejected = not error.retryable and _oauth_error_code(error) in REJECTED_CODES
+        if not rejected or not self._is_current(credentials):
             return
-        credential_store.mark_needs_reconnect(
-            self.account_id, str(error.args[0] if error.args else error)
+        credential_store.mark_needs_reconnect(self.account_id, str(error.args[0]))
+
+    def _record_refresh_success(self, credentials: Credentials) -> None:
+        """Clear the flag once the current token works again."""
+        if self._is_current(credentials):
+            credential_store.mark_connected(self.account_id)
+
+    def _is_current(self, credentials: Credentials) -> bool:
+        """Whether these are still the slot's token and client."""
+        stored = credential_store.get(self.account_id)
+        return stored is not None and (stored.refresh_token, stored.client_id) == (
+            credentials.refresh_token, credentials.client_id
         )
     
     def _is_token_expired(self, credentials: Credentials) -> bool:
@@ -79,6 +102,7 @@ class TokenManager:
             if self._is_token_expired(credentials):
                 logger.info(f"Proactively refreshing token for {self.account_id} account")
                 credentials.refresh(Request())
+                self._record_refresh_success(credentials)
                 self.last_refresh_time[self.account_id] = time.time()
                 logger.info(f"Token refreshed successfully for {self.account_id} account")
                 return True
@@ -125,6 +149,7 @@ class TokenManager:
             # Test token by trying to refresh
             try:
                 credentials.refresh(Request())
+                self._record_refresh_success(credentials)
                 return {
                     "status": "healthy",
                     "message": "Token is valid and working",

@@ -103,6 +103,8 @@ class CredentialStore:
         self._connections: dict[str, _AppConnection] = {}
         self._env_errors: dict[str, str] = {}
         self._pending: set[asyncio.Task] = set()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None  # for worker threads
+        self._status_lock: Optional[asyncio.Lock] = None
 
     async def load(self) -> None:
         """Read the saved client and connections. Raises SecretKeyError on a wrong key."""
@@ -124,6 +126,9 @@ class CredentialStore:
             for row in rows
         }
         self._client, self._connections = client, connections
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:
+            self._loop, self._status_lock = loop, asyncio.Lock()
 
     # -- reading ---------------------------------------------------------
 
@@ -240,35 +245,59 @@ class CredentialStore:
     def mark_needs_reconnect(self, slot: str, error: str) -> None:
         """Record a rejected refresh token. Callable from sync code."""
         error = str(error)[:500]
-        connection = self._connections.get(slot)
-        if connection is None:
-            # .env tokens have no row; remembered until the process restarts.
+        if slot not in self._connections:
+            # .env tokens have no row; remembered until a refresh works or a restart.
             self._env_errors[slot] = error
             return
-        self._connections[slot] = replace(connection, status=NEEDS_RECONNECT, last_error=error)
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            logger.warning("No event loop: Gmail %s status not saved", slot)
-            return
-        task = loop.create_task(self._persist_failure(slot, connection.stored_token, error))
-        self._pending.add(task)
-        task.add_done_callback(self._pending.discard)
+        self._set_status(slot, NEEDS_RECONNECT, error)
+
+    def mark_connected(self, slot: str) -> None:
+        """Record that the slot's refresh token works. Callable from sync code."""
+        connection = self._connections.get(slot)
+        if connection is None:
+            self._env_errors.pop(slot, None)
+        elif (connection.status, connection.last_error) != (CONNECTED, None):
+            self._set_status(slot, CONNECTED, None)
 
     async def flush(self) -> None:
         """Wait for statuses still being saved."""
         await asyncio.gather(*self._pending)
 
-    async def _persist_failure(self, slot: str, stored_token: str, error: str) -> None:
+    def _set_status(self, slot: str, status: str, error: Optional[str]) -> None:
+        self._connections[slot] = replace(self._connections[slot], status=status, last_error=error)
         try:
-            async with get_session_factory()() as session:
-                # Matching the token leaves a newer connection alone.
-                await session.execute(
-                    update(GmailConnection)
-                    .where(GmailConnection.slot == slot, GmailConnection.refresh_token == stored_token)
-                    .values(status=NEEDS_RECONNECT, last_error=error)
-                )
-                await session.commit()
+            asyncio.get_running_loop()
+        except RuntimeError:
+            if self._loop is None or not self._loop.is_running():
+                logger.warning("No event loop: Gmail %s status not saved", slot)
+                return
+            self._loop.call_soon_threadsafe(self._start_persist, slot)
+        else:
+            self._start_persist(slot)
+
+    def _start_persist(self, slot: str) -> None:
+        task = asyncio.get_running_loop().create_task(self._persist_status(slot))
+        self._pending.add(task)
+        task.add_done_callback(self._pending.discard)
+
+    async def _persist_status(self, slot: str) -> None:
+        try:
+            # One at a time, each writing what is current: the last write is right.
+            async with self._status_lock:
+                connection = self._connections.get(slot)
+                if connection is None:
+                    return
+                async with get_session_factory()() as session:
+                    # Matching the token leaves a newer connection alone.
+                    await session.execute(
+                        update(GmailConnection)
+                        .where(
+                            GmailConnection.slot == slot,
+                            GmailConnection.refresh_token == connection.stored_token,
+                        )
+                        .values(status=connection.status, last_error=connection.last_error)
+                    )
+                    await session.commit()
         except Exception:
             logger.error("Could not save the Gmail %s status", slot, exc_info=True)
 

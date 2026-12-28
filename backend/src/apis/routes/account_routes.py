@@ -4,13 +4,11 @@ FastAPI routes for account management.
 
 from __future__ import annotations
 
-from typing import Callable
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
+from fastapi import APIRouter, HTTPException
 
+from src.apis.no_echo import NoEchoRoute
 from src.apis.schemas.accounts import AccountCreate, AccountOut, AccountUpdate, ParserKeyOut
 from src.services.accounts.keys import ALERT_PARSER_KEYS, PARSER_KEYS
 from src.services.database_manager.operations import AccountOperations
@@ -20,29 +18,7 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
-class _NoEchoRoute(APIRoute):
-    """
-    Keeps the request body out of validation errors.
-
-    FastAPI's 422 response repeats the offending input, which for a missing
-    field is the whole body, statement password included.
-    """
-
-    def get_route_handler(self) -> Callable:
-        handler = super().get_route_handler()
-
-        async def without_input(request: Request) -> Response:
-            try:
-                return await handler(request)
-            except RequestValidationError as error:
-                raise RequestValidationError(
-                    [{k: e[k] for k in ("type", "loc", "msg") if k in e} for e in error.errors()]
-                ) from None
-
-        return without_input
-
-
-router = APIRouter(prefix="/accounts", tags=["accounts"], route_class=_NoEchoRoute)
+router = APIRouter(prefix="/accounts", tags=["accounts"], route_class=NoEchoRoute)
 
 
 def _to_out(row: dict) -> AccountOut:

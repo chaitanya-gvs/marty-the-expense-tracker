@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     DB_USER: str = "chaitanya"
     DB_PASSWORD: str = ""
 
+    # Where Google sends the browser back when Gmail is connected from the app.
+    GMAIL_REDIRECT_URI: str = "http://localhost:8000/api/gmail/callback"
+
     # Gmail API - Primary Account
     GOOGLE_CLIENT_ID: str | None = None
     GOOGLE_CLIENT_SECRET: str | None = None
