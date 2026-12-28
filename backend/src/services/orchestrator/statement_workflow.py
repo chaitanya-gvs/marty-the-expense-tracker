@@ -16,7 +16,6 @@ import os
 import re
 import shutil
 import tempfile
-from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Any, Set, Tuple
@@ -1692,7 +1691,8 @@ class StatementWorkflow:
                         direction=tx.get("transaction_type", "debit"),
                         transaction_type=tx.get("transaction_type", ""),
                         reference_number=tx.get("reference_number"),
-                        raw_data=tx,
+                        # Confirmed one at a time later, which is not a comparison by count.
+                        raw_data={k: v for k, v in tx.items() if k != "_count_copies"},
                         ambiguous_candidate_ids=result.candidate_ids,
                     )
                 except Exception:
@@ -1854,15 +1854,17 @@ class StatementWorkflow:
         """
         Remove duplicate transactions using composite key.
 
-        A statement can list two identical purchases, so rows of the same
-        statement file are only duplicates of those in another file.
+        Rows marked ``_count_copies`` are all kept: they come from the one checked
+        file of their statement, and are compared with stored rows by count.
         """
         try:
             seen_transactions = set()
-            in_file: Counter = Counter()
             unique_transactions = []
             
             for transaction in transactions:
+                if transaction.get("_count_copies"):
+                    unique_transactions.append(transaction)
+                    continue
                 # Create composite key
                 composite_key = (
                     transaction.get('transaction_date', ''),
@@ -1870,14 +1872,8 @@ class StatementWorkflow:
                     transaction.get('account', ''),
                     transaction.get('description', '').lower().strip(),
                     transaction.get('source_file', ''),
+                    str(transaction.get('raw_data', ''))
                 )
-                statement_file = transaction.pop("_statement_file", None)
-                if statement_file:
-                    # Without the raw data, as when comparing with stored rows.
-                    in_file[statement_file, composite_key] += 1
-                    composite_key += (in_file[statement_file, composite_key],)
-                else:
-                    composite_key += (str(transaction.get('raw_data', '')),)
                 
                 if composite_key not in seen_transactions:
                     seen_transactions.add(composite_key)

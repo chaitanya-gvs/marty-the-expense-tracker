@@ -195,8 +195,9 @@ class StatementLogOperations:
 
         Clears ``csv_cloud_path``: only the file that passed the last check may be
         saved, and it is not stored yet. ``held`` also sets the status, whatever it
-        was before. Otherwise a hold is lifted, and any other status is left for
-        update_status to advance. Raises if nothing was recorded: a hold that is
+        was before. Otherwise a held or already inserted statement goes back to
+        "csv_extracted", so that its new rows are inserted, and any other status
+        is left for update_status to advance. Raises if nothing was recorded: a hold that is
         not written down would not hold.
         """
         async with get_session_factory()() as session:
@@ -210,7 +211,7 @@ class StatementLogOperations:
                         held_csv_path = NULL,
                         status = CASE
                             WHEN :held THEN 'held'
-                            WHEN status = 'held' THEN 'csv_extracted'
+                            WHEN status IN ('held', 'db_inserted') THEN 'csv_extracted'
                             ELSE status
                         END,
                         csv_cloud_path = NULL,

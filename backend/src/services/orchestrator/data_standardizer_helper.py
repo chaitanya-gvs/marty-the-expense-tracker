@@ -134,7 +134,10 @@ class DataStandardizerHelper:
 
                     csv_stem = Path(cloud_file).stem
                     csv_key = csv_stem.removesuffix("_extracted")  # an older naming
-                    if db_inserted_keys and csv_key in db_inserted_keys:
+                    log = checked.get(csv_key)
+                    # A new check takes a statement back out of db_inserted. Until then its rows
+                    # are saved, and even override must not undo what the user did to them.
+                    if csv_key in db_inserted_keys or (log and log["status"] == "db_inserted"):
                         logger.info(f"Skipping {csv_key} — already db_inserted", extra=self.log_extra())
                         self.emit(
                             "standardization_file_skipped", "standardization",
@@ -143,7 +146,6 @@ class DataStandardizerHelper:
                         )
                         continue
 
-                    log = checked.get(csv_key)
                     if csv_key in unrecorded or log and not (
                         rows_may_be_saved(log) and log["csv_cloud_path"] == cloud_file
                     ):
@@ -201,9 +203,11 @@ class DataStandardizerHelper:
                         rows = standardized_df.to_dict("records")
                         valid_rows = [r for r in rows if not r.get("_skip_reason")]
                         flagged_rows = [r for r in rows if r.get("_skip_reason")]
-                        if "splitwise" not in cloud_file.lower():
+                        if log:
+                            # The statement was checked with all its rows, so identical ones are
+                            # separate transactions. Read by both duplicate filters.
                             for row in valid_rows:
-                                row["_statement_file"] = cloud_file  # for remove_duplicate_transactions
+                                row["_count_copies"] = True
 
                         all_valid_data.extend(valid_rows)
                         all_flagged_data.extend(flagged_rows)

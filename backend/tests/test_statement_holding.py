@@ -598,6 +598,23 @@ async def test_unrecorded_check_is_recorded_by_the_next_run(setup, tmp_path, mon
         assert row["reconciliation"]["reason"] == "mismatch" and await _saved() == 0
 
 
+async def test_leftover_note_of_a_recorded_check_is_removed(setup, tmp_path):
+    """A stop between moving the CSV and removing its note must not block the statement."""
+    local = tmp_path / "a.csv"
+    local.write_text("x")
+    pending_csv.keep_unrecorded(str(local), KEY, STORED, {})
+    pending_csv.keep(str(local), STORED)
+    (note,) = pending_csv.find_unrecorded(KEY)
+    note.with_suffix(".csv").unlink()
+    record = AsyncMock()
+
+    with patch.object(StatementLogOperations, "record_check", record):
+        await pending_csv.record_unrecorded()
+
+    record.assert_not_awaited()
+    assert not note.exists() and _kept(tmp_path) == [STORED]
+
+
 async def test_unrecorded_match_lifts_the_hold_once_recorded(setup, monkeypatch, no_wait):
     setup.extractor.table = BAD
     await setup.run()
@@ -700,10 +717,74 @@ def _transaction(**fields):
 
 async def test_only_the_missing_copy_is_inserted(setup):
     insert = TransactionOperations.bulk_insert_transactions
-    await insert([_transaction()])
+    row = _transaction(_count_copies=True)
+    await insert([row])
 
-    assert (await insert([_transaction(), _transaction()]))["inserted_count"] == 1
-    assert (await insert([_transaction(), _transaction()]))["inserted_count"] == 0
+    assert (await insert([row, row]))["inserted_count"] == 1
+    assert (await insert([row, row]))["inserted_count"] == 0
+    # A deleted copy was stored too.
+    await _change("UPDATE transactions SET is_deleted = true")
+    assert (await insert([row, row]))["inserted_count"] == 0
+
+
+TWICE = _table("10/11/2026 | SHOP | 125.00 Dr", "10/11/2026 | SHOP | 125.00 Dr", PAYMENT)
+LIVE = "SELECT string_agg(description || ' ' || amount, ', ' ORDER BY description, amount) FROM transactions WHERE NOT is_deleted"
+
+
+async def _change(statement):
+    async with get_session_factory()() as session:
+        await session.execute(text(statement))
+        await session.commit()
+
+
+@pytest.mark.parametrize("change", ["is_deleted = true", "description = 'Groceries'"], ids=["deleted", "edited"])
+@pytest.mark.parametrize("which", ["LIMIT 1", ""], ids=["one", "both"])
+async def test_override_leaves_a_saved_statement_alone(setup, change, which):
+    setup.extractor.table = TWICE
+    await setup.run()
+    await _change(
+        f"UPDATE transactions SET {change} WHERE id IN (SELECT id FROM transactions WHERE amount = 125 {which})"
+    )
+    before = await _scalar(LIVE)
+
+    await setup.run(override=True)
+
+    assert await _scalar(LIVE) == before
+    assert await _saved() == 3
+
+
+async def test_override_does_not_count_rows_of_an_unchecked_csv(setup):
+    """Nothing says a row listed twice in it is not the extraction's mistake."""
+    setup.storage.files[STORED] = OLD_ROWS + OLD_ROWS.splitlines(keepends=True)[1]
+    await StatementLogOperations.upsert_log({"normalized_filename": KEY, "statement_month": MONTH})
+    await setup.run(resume_from_standardization=True)
+    assert await _amounts() == [25.0]
+
+    await setup.run(resume_from_standardization=True, override=True)
+
+    assert await _amounts() == [25.0]
+
+
+async def test_new_check_of_a_saved_statement_adds_the_missing_row(setup):
+    setup.storage.files[STORED] = b"DATE,TRANSACTION DETAILS,AMOUNT (Rs.)\n10/11/2026,SHOP,125.00 Dr\n"
+    await StatementLogOperations.upsert_log({"normalized_filename": KEY, "statement_month": MONTH})
+    await setup.run(resume_from_standardization=True)
+    assert (await _row())["status"] == "db_inserted" and await _amounts() == [125.0]
+    setup.extractor.table = TWICE
+    workflow = setup.workflow()
+    (statement,) = await _downloaded(workflow)
+
+    await workflow._process_statement_extraction(statement, override=True)
+    await setup.run(resume_from_standardization=True)
+
+    assert (await _row())["status"] == "db_inserted"
+    assert await _amounts() == [125.0, 125.0, 500.0]
+
+
+async def _downloaded(workflow):
+    """The statement, although it is finished and would be skipped."""
+    with patch.object(StatementLogOperations, "check_already_extracted", AsyncMock(return_value=False)):
+        return await workflow._download_statements_from_sender(SENDER, "2026/11/01", "2027/01/31")
 
 
 async def test_identical_rows_of_other_sources_are_still_duplicates(setup):
@@ -716,7 +797,7 @@ async def test_identical_rows_of_other_sources_are_still_duplicates(setup):
     assert unique == [splitwise]
 
 
-async def test_same_file_in_two_folders_counts_once(setup):
+async def test_same_file_in_two_folders_is_saved_once(setup):
     """A statement from before the check could be stored under two months."""
     rows = b"DATE,TRANSACTION DETAILS,AMOUNT (Rs.)\n" + b"10/11/2026,SHOP,25.00 Dr\n" * 2
     for month in ("2026-10", MONTH):
@@ -726,7 +807,7 @@ async def test_same_file_in_two_folders_counts_once(setup):
 
     await setup.run(resume_from_standardization=True)
 
-    assert await _amounts() == [25.0, 25.0]
+    assert await _amounts() == [25.0]
 
 
 # --- Cancelling ---

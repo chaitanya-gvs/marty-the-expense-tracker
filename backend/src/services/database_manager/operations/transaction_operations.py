@@ -972,7 +972,7 @@ class TransactionOperations:
                 non_splitwise_to_insert = non_splitwise_transactions
                 if check_duplicates and non_splitwise_transactions:
                     non_splitwise_to_insert = await TransactionOperations._filter_duplicate_transactions(
-                        session, non_splitwise_transactions, default_source=transaction_source
+                        session, non_splitwise_transactions
                     )
 
                 # Combine all transactions to insert
@@ -1122,14 +1122,14 @@ class TransactionOperations:
     @staticmethod
     async def _filter_duplicate_transactions(
         session: AsyncSession,
-        transactions: List[Dict[str, Any]],
-        default_source: str = "statement_extraction",
+        transactions: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
         """
         Filter out duplicate transactions based on composite key or Splitwise ID.
 
-        Statement rows are compared by count: a statement can list two identical
-        purchases, so as many are kept as the batch has beyond those stored.
+        Rows marked ``_count_copies`` are compared by count: a statement can list two
+        identical purchases, so as many are kept as the batch has beyond those
+        stored. Deleted ones count as stored, or they would come back.
         """
         try:
             # Get existing transactions for the date range
@@ -1213,11 +1213,10 @@ class TransactionOperations:
             stored_counts: Counter = Counter()
             if non_splitwise_transactions:
                 existing_query = text("""
-                    SELECT transaction_date, amount, account, description, source_file, raw_data
+                    SELECT transaction_date, amount, account, description, source_file, raw_data, is_deleted
                     FROM transactions
                     WHERE transaction_date BETWEEN :min_date AND :max_date
                           AND LOWER(account) != 'splitwise'
-                      AND is_deleted = false
                 """)
 
                 result = await session.execute(existing_query, {
@@ -1235,7 +1234,8 @@ class TransactionOperations:
                         row.source_file,
                         row.raw_data
                     )
-                    existing_keys.add(key)
+                    if not row.is_deleted:
+                        existing_keys.add(key)
                     stored_counts[key] += 1
 
             # Filter out duplicates
@@ -1288,7 +1288,7 @@ class TransactionOperations:
                     transaction.get('raw_data', {})
                 )
 
-                if (transaction.get("transaction_source") or default_source) == "statement_extraction":
+                if transaction.get("_count_copies"):
                     if stored_counts[key] > 0:
                         stored_counts[key] -= 1
                     else:

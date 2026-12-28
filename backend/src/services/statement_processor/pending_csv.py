@@ -61,6 +61,9 @@ def keep_unrecorded(csv_file: str, log_key: str, cloud_path: str, check: Dict[st
 async def record_unrecorded(log_key: str = "*") -> None:
     """Try again to write kept checks to the log. Their CSVs then wait to be uploaded."""
     for note in find_unrecorded(log_key):
+        if not note.with_suffix(".csv").exists():
+            note.unlink()  # recorded: the CSV moves after that, and only its note was left
+            continue
         try:
             kept = json.loads(note.read_text())
             await StatementLogOperations.record_check(note.stem, **kept["check"])
