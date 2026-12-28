@@ -202,7 +202,11 @@ def complete_structured(
 
     failure: LLMError | None = None
     try:
-        response = litellm.completion(**route, **extra, messages=messages, timeout=TIMEOUT_SECONDS)
+        # No retries: the OpenAI client sends a failed request twice more by default, each
+        # of which can be charged. The next workflow run tries again.
+        response = litellm.completion(
+            **route, **extra, messages=messages, timeout=TIMEOUT_SECONDS, max_retries=0
+        )
     except Exception as error:
         failure = _classify(error)
     del route  # holds the key; a traceback that captures locals must not show it

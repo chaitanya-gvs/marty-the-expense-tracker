@@ -121,6 +121,27 @@ def test_base_url_variables_cannot_redirect_a_key(monkeypatch, provider, model, 
     assert sent == [url]
 
 
+@pytest.mark.parametrize("failure", [500, 429, "timeout"])
+@pytest.mark.parametrize("connection", [Connection("openai", SECRET), Connection("custom", None, "http://models.local/v1")],
+                         ids=["openai", "custom"])
+def test_a_failed_call_is_sent_once(monkeypatch, connection, failure):
+    """Real LiteLLM and OpenAI client. A repeat could be charged again, unseen by any cap."""
+    sent = []
+
+    def send(self, request, **kwargs):
+        sent.append(request)
+        if failure == "timeout":
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(failure, json={"error": {"message": "no"}}, request=request)
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+
+    with pytest.raises(LLMError):
+        ask(connection, "gpt-4o")
+
+    assert len(sent) == 1
+
+
 def test_custom_endpoint_uses_openai_format(calls):
     ask(Connection("custom", None, "http://models.local/v1"), "vendor/some-model")
 
