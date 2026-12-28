@@ -27,7 +27,7 @@ class AccountConflictError(AccountError):
     status_code = 409
 
 
-# Columns that create_account and update_account may write.
+# Columns that create_account may write; update_account may also write is_active.
 _EDITABLE = (
     "nickname", "bank_name", "account_type", "account_number", "statement_sender",
     "statement_password", "alert_sender", "statement_match", "parser_key",
@@ -48,7 +48,9 @@ def _indistinct(account: dict, other: dict) -> bool:
     """Whether a statement email could not be told to belong to one of the two."""
     if not _addresses(account) & _addresses(other):
         return False
-    return not _match(account) or not _match(other) or _match(account) == _match(other)
+    mine, theirs = _match(account), _match(other)
+    # The resolver matches by substring; an empty match is inside every string.
+    return mine in theirs or theirs in mine
 
 
 def _check_account(account: dict, before: Optional[dict], others: List[dict]) -> None:
@@ -57,7 +59,9 @@ def _check_account(account: dict, before: Optional[dict], others: List[dict]) ->
     alongside ``others``, which include inactive accounts.
     """
     nickname = account.get("nickname") or ""
-    if before is None or nickname != before.get("nickname"):
+    # A new or reactivated account is checked in full, like a newcomer.
+    joining = before is None or (account.get("is_active") and not before.get("is_active"))
+    if joining or nickname != before.get("nickname"):
         if nickname.lower() == "splitwise":
             raise AccountError("'Splitwise' is reserved and cannot be used as a nickname")
         # Inactive accounts count: their history is filed under the nickname.
@@ -71,17 +75,17 @@ def _check_account(account: dict, before: Optional[dict], others: List[dict]) ->
 
     if not account.get("is_active", True):
         return
-    if before is not None and (_addresses(account), _match(account)) == (_addresses(before), _match(before)):
+    if not joining and (_addresses(account), _match(account)) == (_addresses(before), _match(before)):
         return
     for other in others:
         if not other["is_active"] or not _indistinct(account, other):
             continue
         # Two accounts that already clashed are fixed one edit at a time.
-        if before is not None and _indistinct(before, other) and _match(account) and not _match(other):
+        if not joining and _indistinct(before, other) and _match(account) and not _match(other):
             continue
         raise AccountConflictError(
             f"'{other['nickname']}' receives statements from the same address; "
-            "give both accounts a different statement match"
+            "give both accounts a statement match, neither containing the other"
         )
 
 
@@ -187,7 +191,7 @@ class AccountOperations:
         Change the given fields of an account. A new nickname is applied to the
         account's history in the same transaction; the slug never changes.
         """
-        changes = {column: fields[column] for column in _EDITABLE if column in fields}
+        changes = {c: fields[c] for c in (*_EDITABLE, "is_active") if c in fields}
         session_factory = get_session_factory()
         async with session_factory() as session:
             accounts = await _lock_and_load(session)

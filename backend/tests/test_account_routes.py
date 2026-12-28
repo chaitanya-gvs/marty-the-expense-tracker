@@ -63,7 +63,8 @@ async def _stored_password(account_id):
     return rows[0][0]
 
 
-async def test_routes_need_authentication(monkeypatch):
+async def test_routes_need_authentication(scratch_db, monkeypatch):
+    # scratch_db: should auth ever regress, the POST must not reach a real database.
     monkeypatch.delitem(app.dependency_overrides, get_current_user, raising=False)
     async with _client() as http:
         assert (await http.get("/api/accounts")).status_code == 401
@@ -225,6 +226,55 @@ async def test_accounts_already_sharing_a_sender_can_be_fixed_one_at_a_time(clie
     assert await patch(b, statement_match="Neo") == 200
 
 
+@pytest.mark.parametrize("first, second", [("neo", "Axis NEO"), ("Axis NEO", "neo")])
+async def test_statement_match_cannot_contain_another(client, first, second):
+    await _create(client, "Card A", statement_sender="cc@bank.in", statement_match=first)
+    response = await client.post(
+        "/api/accounts",
+        json=_payload("Card B", statement_sender="cc@bank.in", statement_match=second),
+    )
+    assert response.status_code == 409
+
+
+async def _set_active(client, account, **fields):
+    return await client.patch(f"/api/accounts/{account['id']}", json={"is_active": True, **fields})
+
+
+async def test_patch_reactivates_a_deactivated_account(client):
+    body = await _create(client)
+    await client.delete(f"/api/accounts/{body['id']}")
+
+    response = await _set_active(client, body)
+
+    assert response.status_code == 200 and response.json()["is_active"] is True
+    assert [a["id"] for a in (await client.get("/api/accounts")).json()] == [body["id"]]
+
+
+async def test_reactivation_refused_when_the_sender_has_been_taken(client):
+    old = await _create(client, "Card A", statement_sender="cc@bank.in")
+    await client.delete(f"/api/accounts/{old['id']}")
+    new = await _create(client, "Card B", statement_sender="cc@bank.in")
+
+    assert (await _set_active(client, old)).status_code == 409
+    assert [a["id"] for a in (await client.get("/api/accounts")).json()] == [new["id"]]
+
+    # A match on only one of them is not enough; a distinct one on each is.
+    assert (await _set_active(client, old, statement_match="1234")).status_code == 409
+    patched = await client.patch(f"/api/accounts/{new['id']}", json={"statement_match": "Neo"})
+    assert patched.status_code == 200
+    assert (await _set_active(client, old, statement_match="1234")).status_code == 200
+
+
+async def test_reactivation_refused_when_the_nickname_is_taken(client):
+    old = await _create(client, "Card A")
+    other = await _create(client, "Card B")
+    await client.delete(f"/api/accounts/{old['id']}")
+    # The API never allows this; rows from before the rule can.
+    await _sql("UPDATE accounts SET nickname = 'card a' WHERE id = :id", id=other["id"])
+
+    assert (await _set_active(client, old)).status_code == 409
+
+
 async def test_unknown_parser_key_rejected(client):
     response = await client.post("/api/accounts", json=_payload(parser_key="nope"))
     assert response.status_code == 422
@@ -341,7 +391,7 @@ async def test_patch_with_password_replaces_it_encrypted(client):
 
 
 @pytest.mark.parametrize("change", [
-    {"statement_password": ""}, {"statement_password": None}, {"nickname": None},
+    {"statement_password": ""}, {"statement_password": None}, {"nickname": None}, {"is_active": None},
 ])
 async def test_patch_cannot_clear_a_required_field(client, change):
     body = await _create(client)

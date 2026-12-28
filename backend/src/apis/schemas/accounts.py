@@ -58,6 +58,7 @@ class AccountUpdate(BaseModel):
     statement_match: OptionalText = None
     parser_key: OptionalText = None
     billing_cycle_start: Optional[Day] = None
+    is_active: Optional[bool] = None
 
     @model_validator(mode="after")
     def required_fields_are_not_null(self):
