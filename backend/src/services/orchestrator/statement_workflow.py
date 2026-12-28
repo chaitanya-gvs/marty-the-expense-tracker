@@ -1439,6 +1439,7 @@ class StatementWorkflow:
             if include_statement or include_splitwise:
                 logger.info("Step 6: Standardizing and combining all transaction data", extra=self._log_extra())
                 combined_data, valid_csv_keys = await self._standardize_and_combine_all_data()
+                workflow_results["total_statements_held"] += len(self._data_standardizer_helper.held)
                 if combined_data:
                     workflow_results["combined_transaction_count"] = len(combined_data)
                     workflow_results["all_standardized_data"] = combined_data

@@ -282,11 +282,47 @@ def test_landingai_uses_the_connection_key_only(landingai, pdf, monkeypatch):
     result = extractor.extract_from_pdf(str(pdf), PARSER, "axis")
 
     assert isinstance(extractor, DocumentExtractor)
-    landingai.build.assert_called_once_with(apikey=KEY)
+    landingai.build.assert_called_once_with(apikey=KEY, max_retries=0)
     assert os.environ["VISION_AGENT_API_KEY"] == "sk-from-env"
     assert (result["provider"], result["model"], result["cost_usd"]) == ("landingai", None, None)
     with pytest.raises(ValueError):  # the client would fall back to the environment
         DocumentExtractor(Connection("landingai", None))
+
+
+def _set(landingai, *, markdown="m", extraction=None):
+    landingai.parse.return_value = MagicMock(markdown=markdown, chunks=[])
+    landingai.extract.return_value = MagicMock(extraction=extraction)
+
+
+@pytest.mark.parametrize("reply", [
+    {"markdown": ""}, {"extraction": None}, {"extraction": {"table": ""}}, {"extraction": {"table": "no table here"}},
+], ids=["no-markdown", "no-extraction", "no-table", "unparseable"])
+def test_unusable_landingai_reply_is_a_bad_response(landingai, pdf, reply):
+    _set(landingai, **reply)
+
+    result = _landingai_extractor().extract_from_pdf(str(pdf), PARSER, "axis")
+
+    assert (result["success"], result["error_kind"], result["provider"]) == (False, "bad_response", "landingai")
+    assert result["error"]
+
+
+def test_landingai_that_cannot_be_reached_is_not_a_bad_response(landingai, pdf):
+    landingai.extract.side_effect = landingai_ade.APIConnectionError(
+        request=httpx.Request("POST", "https://landing.test")
+    )
+
+    result = _landingai_extractor().extract_from_pdf(str(pdf), PARSER, "axis")
+
+    assert result["success"] is False and result.get("error_kind") != "bad_response"
+
+
+def test_any_failure_to_read_a_paid_reply_is_a_bad_response(model, pdf, monkeypatch):
+    monkeypatch.setattr(ModelExtractor, "_parse_table_to_dataframe", MagicMock(side_effect=TypeError("a private row")))
+
+    result = _model_extractor().extract_from_pdf(str(pdf), PARSER, "axis")
+
+    assert (result["error_kind"], result["cost_usd"]) == ("bad_response", 0.01)
+    assert "private" not in result["error"]
 
 
 def test_landingai_error_does_not_repeat_the_key(landingai, pdf, caplog):

@@ -191,14 +191,18 @@ class StatementLogOperations:
         cost: Optional[float],
         reconciliation: dict[str, Any],
         held: bool,
+        csv_cloud_path: Optional[str] = None,
+        held_csv_path: Optional[str] = None,
     ) -> None:
         """Record an extraction and its check against the printed totals.
 
-        Clears ``csv_cloud_path``: only the file that passed the last check may be
-        saved, and it is not stored yet. ``held`` also sets the status, whatever it
-        was before. Otherwise a held or already inserted statement goes back to
-        "csv_extracted", so that its new rows are inserted, and any other status
-        is left for update_status to advance. Raises if nothing was recorded: a hold that is
+        Replaces both CSV paths: only the file that passed the last check may be
+        saved, and after an extraction it is not stored yet. A check of a file that
+        already is stored names it here. ``held`` also sets the status, whatever it
+        was before. Otherwise ``csv_cloud_path`` sets "csv_stored"; without it a held
+        or already inserted statement goes back to "csv_extracted", so that its new
+        rows are inserted, and any other status is left for update_status to
+        advance. Raises if nothing was recorded: a hold that is
         not written down would not hold.
         """
         async with get_session_factory()() as session:
@@ -209,18 +213,21 @@ class StatementLogOperations:
                         extraction_model = :model,
                         extraction_cost = CAST(:cost AS numeric),
                         reconciliation = CAST(:reconciliation AS jsonb),
-                        held_csv_path = NULL,
+                        held_csv_path = CAST(:held_csv_path AS text),
                         status = CASE
                             WHEN :held THEN 'held'
+                            WHEN CAST(:csv_cloud_path AS text) IS NOT NULL THEN 'csv_stored'
                             WHEN status IN ('held', 'db_inserted') THEN 'csv_extracted'
                             ELSE status
                         END,
-                        csv_cloud_path = NULL,
+                        csv_cloud_path = CAST(:csv_cloud_path AS text),
                         last_error = NULL,
                         updated_at = now()
                     WHERE normalized_filename = :normalized_filename
                 """),
                 {
+                    "csv_cloud_path": csv_cloud_path,
+                    "held_csv_path": held_csv_path,
                     "normalized_filename": normalized_filename,
                     "provider": provider,
                     "model": model,

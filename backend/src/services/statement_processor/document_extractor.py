@@ -38,7 +38,7 @@ class DocumentExtractor(StatementExtractor):
         # Without a key the client would take one from the environment.
         if not connection.api_key:
             raise ValueError("No API key is set for LandingAI")
-        self.client = LandingAIADE(apikey=connection.api_key)
+        self.client = LandingAIADE(apikey=connection.api_key, max_retries=0)  # a repeat can be charged
 
     @staticmethod
     def _call(method: Callable, **kwargs) -> Any:
@@ -49,6 +49,12 @@ class DocumentExtractor(StatementExtractor):
             failure = f"{type(error).__name__} (status {getattr(error, 'status_code', None)})"
         # Raised outside the handler so the original error is not chained.
         raise RuntimeError(f"LandingAI call failed: {failure}")
+
+    @staticmethod
+    def _unusable(error: str) -> Dict[str, Any]:
+        """The result for a call that LandingAI answered, and charged for, without a table."""
+        logger.warning(error)
+        return {"success": False, "error": error, "error_kind": "bad_response"}
 
     def _extract(self, pdf_path: Path, parser_key: str) -> Dict[str, Any]:
         """Extract data using the LandingAI ADE library"""
@@ -74,7 +80,7 @@ class DocumentExtractor(StatementExtractor):
             parse_response = self._call(self.client.parse, document=parse_path, model="dpt-2-latest")
 
             if not parse_response or not getattr(parse_response, 'markdown', None):
-                raise Exception("LandingAI ADE parse returned no markdown content")
+                return self._unusable("LandingAI ADE parse returned no markdown content")
 
             # Step 2: Narrow input to table chunks only so the extractor sees less noise.
             # LandingAI chunk types for tables: "chunkTable" and "table".
@@ -104,20 +110,12 @@ class DocumentExtractor(StatementExtractor):
             )
 
             if not extract_response or not getattr(extract_response, 'extraction', None):
-                logger.warning("No extraction data found in LandingAI ADE result")
-                return {
-                    "success": False,
-                    "error": "No extraction data found in LandingAI ADE result"
-                }
+                return self._unusable("No extraction data found in LandingAI ADE result")
 
             # .extraction is a dict in landingai-ade (not an attribute-access object)
             table_data = extract_response.extraction.get('table')
             if not table_data:
-                logger.warning("No table field in LandingAI ADE extraction result")
-                return {
-                    "success": False,
-                    "error": "No table field in LandingAI ADE extraction result"
-                }
+                return self._unusable("No table field in LandingAI ADE extraction result")
 
             logger.info(f"Successfully extracted transaction table with {len(table_data)} characters")
 

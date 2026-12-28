@@ -173,6 +173,8 @@ async def _read_rows(log: dict[str, Any], storage: Any) -> list[dict[str, Any]]:
     cloud_path = log["held_csv_path"] or log["csv_cloud_path"]
     if not cloud_path:  # its upload failed
         kept = pending_csv.find_held(key) or pending_csv.find(key)
+        if not kept and (log["reconciliation"] or {}).get("reason") == "parse_failed":
+            return []  # the extraction gave no table
         if not kept:
             raise FileNotFoundError(f"No CSV of held statement {key}")
         return await _standardize(kept[-1], key)
@@ -336,10 +338,8 @@ async def _reextract(log: dict[str, Any], account: dict[str, Any], extractor: St
             except RowsCannotBeSaved:
                 # Another run would fail too, so it needs the user again.
                 await StatementLogOperations.hold_again(key, NOTHING_SAVED)
-        elif result.get("saved_path"):
-            error = SAVED_LATER  # its CSV did not upload
         elif not result.get("held"):
-            error = "The extraction returned no rows"
+            error = SAVED_LATER  # its CSV did not upload
     except Exception:
         logger.error(f"Could not extract held statement {key} again", exc_info=True)
         error = "Extracting it again failed. The server log says why."

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,9 @@ from src.services.llm.settings_store import NoModelConfigured
 from src.services.statement_processor import pending_csv
 from src.services.statement_processor.base_extractor import StatementExtractor
 from src.services.statement_processor.empty_statement import is_empty_statement
-from src.services.statement_processor.reconciliation import Reconciliation, reconcile, rows_may_be_saved
+from src.services.statement_processor.reconciliation import (
+    NOTHING_EXTRACTED, Reconciliation, reconcile, rows_may_be_saved, why_held,
+)
 from src.services.statement_processor.totals import read_totals
 from src.utils.logger import get_logger
 
@@ -96,7 +99,8 @@ class StatementExtractorHelper:
         ``held/``, never to ``extracted_data/``, and the result is ``{"held": True}``.
         A held statement is not extracted again unless override=True.
 
-        A CSV kept from a failed upload is uploaded instead of extracting again.
+        A CSV kept from a failed upload is uploaded instead of extracting again. If
+        an older version kept it without checking it, it is checked first.
 
         3-tier skip logic (applied when override=False):
           Tier 1 — CSV already in GCS?       → skip everything
@@ -117,6 +121,7 @@ class StatementExtractorHelper:
             account_nickname = statement_data["account_nickname"]
 
             unlocked_path = None
+            unchecked_csv = None
             log = await self._ensure_log(log_key, statement_data, job_id)
 
             if not override:
@@ -137,6 +142,8 @@ class StatementExtractorHelper:
                 kept = pending_csv.find(log_key)
                 if kept and rows_may_be_saved(log):
                     return await self._upload_kept_csv(kept[-1], normalized_filename, account_nickname, job_id)
+                if kept and not log["reconciliation"]:
+                    unchecked_csv = kept[-1]
 
                 # Tier 1: CSV already extracted? Check DB first, fall back to GCS scan.
                 already_extracted = await StatementLogOperations.check_already_extracted(log_key)
@@ -231,6 +238,16 @@ class StatementExtractorHelper:
             if is_empty_statement(unlocked_path, parser_key):
                 return await self._record_empty_statement(log_key, normalized_filename, account_nickname, job_id)
 
+            if unchecked_csv:
+                csv_file = self.temp_dir / unchecked_csv.name
+                shutil.copyfile(unchecked_csv, csv_file)  # the kept copy is discarded once checked
+                stored = {
+                    "success": True,
+                    "saved_path": str(csv_file),
+                    "csv_intended_cloud_path": unchecked_csv.relative_to(pending_csv.PENDING_DIR).as_posix(),
+                }
+                return await self._check_and_store(stored, unlocked_path, statement_data, log_key, job_id)
+
             return await self.extract(
                 unlocked_path, statement_data, await self.get_document_extractor(), log_key, job_id
             )
@@ -272,7 +289,11 @@ class StatementExtractorHelper:
 
         Returns the extraction with ``csv_cloud_path`` if it was stored,
         ``{"held": True}``, or None if it failed, which the log then says.
+
+        A reply that was paid for but cannot be used is held too, or every run
+        would pay for another. An earlier extraction's rows are kept instead.
         """
+        log = await StatementLogOperations.get_log(log_key)
         normalized_filename = statement_data["normalized_filename"]
         account_slug = statement_data["account_slug"]
         parser_key = statement_data["parser_key"]
@@ -309,78 +330,86 @@ class StatementExtractorHelper:
             )
 
         if extraction_result.get("success"):
-            if extraction_result.get("saved_path"):
-                check = await self._check(extraction_result["saved_path"], unlocked_path, account_slug, parser_key)
-                # Copies of an earlier extraction, which this one replaces.
-                pending_csv.discard(log_key)
-                if not await self._record_check(check, extraction_result, log_key):
-                    self._emit_unrecorded(normalized_filename)
-                    return None
-                if not check.ok:
-                    return await self._hold(
-                        check, extraction_result, log_key, statement_data, unlocked_path, job_id
-                    )
+            return await self._check_and_store(extraction_result, unlocked_path, statement_data, log_key, job_id)
 
-                csv_cloud_path = await asyncio.to_thread(
-                    self._upload_csv,
-                    extraction_result["saved_path"], extraction_result["csv_intended_cloud_path"],
-                    account_slug, unlocked_path,
-                )
-                # Only the file the log names may be saved, so an unnamed one is not stored.
-                if csv_cloud_path and await StatementLogOperations.update_status(
-                    log_key, "csv_stored", csv_cloud_path=csv_cloud_path, job_id=job_id
-                ):
-                    extraction_result["csv_cloud_path"] = csv_cloud_path
+        error = extraction_result.get("error", "unknown error")
+        if extraction_result.get("error_kind") == "bad_response" and not self._has_checked_rows(log, log_key):
+            pending_csv.discard(log_key)
+            if not await self._record_check(NOTHING_EXTRACTED, extraction_result, log_key):
+                self._emit_unrecorded(normalized_filename)
+                return None
+            return await self._hold(
+                NOTHING_EXTRACTED, extraction_result, log_key, statement_data, unlocked_path, job_id
+            )
 
-            logger.info(f"Extracted data from: {normalized_filename}", extra=self.log_extra())
-            self.emit(
-                "extraction_complete", "extraction",
-                f"Extracted data from {normalized_filename}",
-                level="success",
-                data={
-                    "filename": normalized_filename,
-                    "account": account_nickname,
-                    "csv_cloud_path": extraction_result.get("csv_cloud_path"),
-                    "row_count": extraction_result.get("row_count"),
-                },
-            )
-            # Only advance the log status when an actual CSV was produced.
-            # If no CSV was saved (e.g. parse failure), leave the status at
-            # pdf_unlocked so the next run knows to retry extraction.
-            csv_cloud_path = extraction_result.get("csv_cloud_path")
-            saved_path = extraction_result.get("saved_path")
-            if saved_path and not csv_cloud_path:
-                self._keep_csv(saved_path, extraction_result.get("csv_intended_cloud_path"), normalized_filename)
-                await StatementLogOperations.update_status(log_key, "csv_extracted", job_id=job_id)
-            elif not saved_path:
-                logger.warning(
-                    f"Extraction succeeded but no CSV was produced for {normalized_filename} — log status NOT advanced",
-                    extra=self.log_extra(),
-                )
-            return extraction_result
-        else:
-            logger.error(
-                f"Failed to extract data from: {normalized_filename}",
-                exc_info=True,
-                extra=self.log_extra(),
-            )
-            self.emit(
-                "extraction_failed", "extraction",
-                f"Failed to extract data from {normalized_filename}",
-                level="error",
-                data={"filename": normalized_filename, "account": account_nickname},
-            )
-            try:
-                await StatementLogOperations.set_error(
-                    log_key, f"Extraction failed: {extraction_result.get('error', 'unknown error')}"
-                )
-            except Exception:
-                logger.warning(
-                    f"Failed to set error in log for {log_key}",
-                    exc_info=True,
-                    extra=self.log_extra(),
-                )
+        logger.error(f"Failed to extract data from: {normalized_filename}", extra=self.log_extra())
+        self.emit(
+            "extraction_failed", "extraction",
+            f"Failed to extract data from {normalized_filename}",
+            level="error",
+            data={"filename": normalized_filename, "account": account_nickname},
+        )
+        try:
+            await StatementLogOperations.set_error(log_key, f"Extraction failed: {error}")
+        except Exception:
+            logger.warning(f"Failed to set error in log for {log_key}", exc_info=True, extra=self.log_extra())
+        return None
+
+    @staticmethod
+    def _has_checked_rows(log: Optional[Dict[str, Any]], log_key: str) -> bool:
+        """Whether an earlier extraction left rows that were checked and are still there."""
+        if any(note.with_suffix(".csv").exists() for note in pending_csv.find_unrecorded(log_key)):
+            return True
+        check = (log or {}).get("reconciliation")
+        if not check or check.get("reason") == "parse_failed":
+            return False
+        return bool(
+            log["held_csv_path"] or log["csv_cloud_path"]
+            or pending_csv.find(log_key) or pending_csv.find_held(log_key)
+        )
+
+    async def _check_and_store(
+        self, extraction_result: Dict[str, Any], unlocked_path: str, statement_data: Dict[str, Any],
+        log_key: str, job_id: Optional[str],
+    ) -> Optional[Dict[str, Any]]:
+        """Check the rows of a local CSV, then store or hold it. Returns what ``extract`` does."""
+        normalized_filename = statement_data["normalized_filename"]
+        account_slug = statement_data["account_slug"]
+        saved_path = extraction_result["saved_path"]
+        check = await self._check(saved_path, unlocked_path, account_slug, statement_data["parser_key"])
+        # Copies of an earlier extraction, which this one replaces.
+        pending_csv.discard(log_key)
+        if not await self._record_check(check, extraction_result, log_key):
+            self._emit_unrecorded(normalized_filename)
             return None
+        if not check.ok:
+            return await self._hold(check, extraction_result, log_key, statement_data, unlocked_path, job_id)
+
+        csv_cloud_path = await asyncio.to_thread(
+            self._upload_csv, saved_path, extraction_result["csv_intended_cloud_path"], account_slug, unlocked_path
+        )
+        # Only the file the log names may be saved, so an unnamed one is not stored.
+        if csv_cloud_path and await StatementLogOperations.update_status(
+            log_key, "csv_stored", csv_cloud_path=csv_cloud_path, job_id=job_id
+        ):
+            extraction_result["csv_cloud_path"] = csv_cloud_path
+
+        logger.info(f"Extracted data from: {normalized_filename}", extra=self.log_extra())
+        self.emit(
+            "extraction_complete", "extraction",
+            f"Extracted data from {normalized_filename}",
+            level="success",
+            data={
+                "filename": normalized_filename,
+                "account": statement_data["account_nickname"],
+                "csv_cloud_path": extraction_result.get("csv_cloud_path"),
+                "row_count": extraction_result.get("row_count"),
+            },
+        )
+        if not extraction_result.get("csv_cloud_path"):
+            self._keep_csv(saved_path, extraction_result["csv_intended_cloud_path"], normalized_filename)
+            await StatementLogOperations.update_status(log_key, "csv_extracted", job_id=job_id)
+        return extraction_result
 
     async def _check(
         self, csv_file: str, unlocked_pdf: str, account_slug: str, parser_key: str
@@ -428,10 +457,11 @@ class StatementExtractorHelper:
                 logger.warning(f"Failed to record the check of {log_key}", exc_info=True, extra=self.log_extra())
                 if delay is not None:
                     await asyncio.sleep(delay)
-        cloud_path = extraction_result["csv_intended_cloud_path"]
-        if not check.ok:
+        saved_path = extraction_result.get("saved_path")
+        cloud_path = extraction_result["csv_intended_cloud_path"] if saved_path else None
+        if saved_path and not check.ok:
             cloud_path = self._held_path(cloud_path, log_key)
-        pending_csv.keep_unrecorded(extraction_result["saved_path"], log_key, cloud_path, arguments)
+        pending_csv.keep_unrecorded(saved_path, log_key, cloud_path, arguments)
         return False
 
     def _emit_unrecorded(self, normalized_filename: str) -> None:
@@ -449,23 +479,20 @@ class StatementExtractorHelper:
         self, check: Reconciliation, extraction_result: Dict[str, Any], log_key: str,
         statement_data: Dict[str, Any], source_pdf: str, job_id: Optional[str],
     ) -> Dict[str, Any]:
-        """Put a held statement's CSV aside for review. The log already says it is held."""
+        """Put a held statement's CSV, if it has one, aside for review. The log already says it is held."""
         filename = statement_data["normalized_filename"]
-        saved_path = extraction_result["saved_path"]
-        held_path = self._held_path(extraction_result["csv_intended_cloud_path"], log_key)
+        saved_path = extraction_result.get("saved_path")
+        if saved_path:
+            held_path = self._held_path(extraction_result["csv_intended_cloud_path"], log_key)
+            if not (
+                await asyncio.to_thread(
+                    self._upload_csv, saved_path, held_path, statement_data["account_slug"], source_pdf
+                )
+                and await StatementLogOperations.update_status(log_key, "held", held_csv_path=held_path, job_id=job_id)
+            ):
+                self._keep_csv(saved_path, held_path, filename)
 
-        if not (
-            await asyncio.to_thread(
-                self._upload_csv, saved_path, held_path, statement_data["account_slug"], source_pdf
-            )
-            and await StatementLogOperations.update_status(log_key, "held", held_csv_path=held_path, job_id=job_id)
-        ):
-            self._keep_csv(saved_path, held_path, filename)
-
-        reason = {
-            "no_totals": "its printed totals could not be read",
-            "parse_failed": "none of its rows could be used",
-        }.get(check.reason, "its rows do not add up to the printed totals")
+        reason = why_held(check) if saved_path else extraction_result["error"]
         logger.warning(f"Holding {filename}: {reason}", extra=self.log_extra())
         self.emit(
             "statement_held", "extraction",

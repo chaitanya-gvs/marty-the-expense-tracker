@@ -23,7 +23,7 @@ from src.services.orchestrator import statement_workflow as workflow_module
 from src.services.statement_processor import held, pending_csv
 from src.utils.auth_deps import get_current_user
 from tests.test_statement_holding import (  # noqa: F401
-    BAD, GOOD, HELD, KEY, PAYMENT, STORED, _amounts, _kept, _row, _saved, _table, no_wait, setup,
+    BAD, GOOD, HELD, KEY, OLD_ROWS, PAYMENT, STORED, UNLOCKED, _amounts, _kept, _row, _saved, _table, no_wait, setup,
 )
 
 SKIPPED = _table("10/11/2026 | SHOP | 25.00 Dr", "n/a | FEE | 9.00 Dr", PAYMENT)
@@ -343,6 +343,46 @@ async def test_unknown_statement_is_404(api):
 
 
 # --- Extract again ---
+
+
+async def test_unusable_reply_can_only_be_extracted_again(api, setup):  # noqa: F811
+    setup.extractor.error, setup.extractor.error_kind = "The model's reply was cut off", "bad_response"
+    await setup.run()
+
+    (item,) = await _list(api)
+    assert (item["held"], item["reason"], item["rows"], item["saved_count"]) == (True, "parse_failed", [], 0)
+    assert (item["can_accept"], item["can_reextract"]) == (False, True)
+    assert (item["provider"], item["model"], item["cost_usd"]) == ("openai", "model-a", 0.02)
+    await _post(api, item["id"], "accept", 409)
+
+    setup.extractor.error = None
+    await _post(api, item["id"], "reextract", 202)
+    await _finish()
+    assert await _amounts() == [250.0, 500.0] and await _list(api) == []
+
+
+async def test_unusable_reextract_keeps_the_rows(api, setup, held_id):  # noqa: F811
+    setup.extractor.error, setup.extractor.error_kind = "The model's reply was cut off", "bad_response"
+    await _post(api, held_id, "reextract", 202)
+    await _finish()
+
+    (item,) = await _list(api)
+    assert (item["reason"], item["can_accept"], len(item["rows"])) == ("mismatch", True, 2)
+    assert "cut off" in item["last_error"]
+
+
+async def test_held_statement_of_an_older_version_can_be_accepted(api, setup):  # noqa: F811
+    setup.storage.files |= {STORED: OLD_ROWS, UNLOCKED: setup._pdf()}
+    await StatementLogOperations.upsert_log({
+        "normalized_filename": KEY, "statement_month": "2026-11", "status": "csv_stored", "csv_cloud_path": STORED,
+    })
+    await setup.run(resume_from_standardization=True)
+    (item,) = await _list(api)
+    assert (item["reason"], item["provider"], item["can_accept"]) == ("mismatch", None, True)
+
+    await _post(api, item["id"], "accept", 204)
+
+    assert await _amounts() == [25.0] and (await _row())["status"] == "db_inserted"
 
 
 async def test_reextract_that_matches_is_stored(api, setup, held_id):  # noqa: F811

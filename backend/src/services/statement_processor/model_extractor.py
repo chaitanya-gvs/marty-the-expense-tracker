@@ -72,6 +72,9 @@ class ModelExtractor(StatementExtractor):
             row_count = len(self._parse_table_to_dataframe(table))
         except ValueError as error:
             return {**result, "error": str(error), "error_kind": "bad_response"}
+        except Exception as error:  # paid for all the same; its message could quote a row
+            message = f"The model's table could not be read ({type(error).__name__})"
+            return {**result, "error": message, "error_kind": "bad_response"}
         if not row_count:
             return {**result, "error": "The model returned no transactions", "error_kind": "bad_response"}
         return {**result, "success": True, "table_data": table, "row_count": row_count}

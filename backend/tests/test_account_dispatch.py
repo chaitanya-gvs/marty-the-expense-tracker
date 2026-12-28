@@ -260,8 +260,8 @@ async def test_each_email_gets_its_own_account(make_workflow):
         assert call.args[1] == f"{slug}-secret" and call.kwargs == {"account_slug": slug}
 
         extract = workflow.document_extractor.extract_from_pdf
-        extract.return_value = {"success": True}
-        assert await workflow._process_statement_extraction(statement, override=True)
+        extract.return_value = {"success": False, "error": "offline"}
+        await workflow._process_statement_extraction(statement, override=True)
         assert (extract.call_args.kwargs["parser_key"], extract.call_args.kwargs["account_slug"]) == (parser_key, slug)
 
         workflow.cloud_storage.upload_file.return_value = {"success": True}

@@ -43,7 +43,7 @@ const REASONS: Record<string, string> = {
   matched: "The extracted rows add up, but not all rows are saved yet.",
   mismatch: "The extracted rows do not add up to the totals printed on the statement.",
   no_totals: "The printed totals could not be read, so the rows could not be checked.",
-  parse_failed: "None of the extracted rows could be used. Extract the statement again.",
+  parse_failed: "The extraction gave no usable rows. Extract the statement again.",
 };
 
 const SKIP_REASONS: Record<string, string> = {
@@ -282,6 +282,8 @@ function HeldStatementCard({ statement }: { statement: HeldStatement }) {
   const extracting = statement.in_progress === "reextract" || reextract.isPending;
   const saving = statement.in_progress === "accept" || accept.isPending;
   const busy = extracting || saving;
+  // The model's reply held no table, so there is nothing to show or accept.
+  const empty = statement.reason === "parse_failed" && statement.rows?.length === 0;
   const failure = accept.error ?? reextract.error;
   const error = busy ? null : (failure?.message ?? statement.last_error);
 
@@ -301,8 +303,12 @@ function HeldStatementCard({ statement }: { statement: HeldStatement }) {
         </p>
       </div>
 
-      <Totals statement={statement} />
-      <Rows statement={statement} />
+      {!empty && (
+        <>
+          <Totals statement={statement} />
+          <Rows statement={statement} />
+        </>
+      )}
 
       {error && (
         <p role="alert" className="text-sm text-red-600 dark:text-red-400 break-words">
@@ -324,14 +330,16 @@ function HeldStatementCard({ statement }: { statement: HeldStatement }) {
           >
             {extracting ? "Extracting..." : "Extract again"}
           </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy || !statement.can_accept}
-            onClick={() => setAccepting(true)}
-          >
-            {saving ? "Saving..." : "Accept anyway"}
-          </Button>
+          {statement.reason !== "parse_failed" && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || !statement.can_accept}
+              onClick={() => setAccepting(true)}
+            >
+              {saving ? "Saving..." : "Accept anyway"}
+            </Button>
+          )}
           {!statement.can_reextract && (
             <p className="text-xs text-muted-foreground">
               The next workflow run stores the PDF. After that it can be extracted again.

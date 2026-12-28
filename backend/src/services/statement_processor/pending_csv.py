@@ -49,10 +49,19 @@ def discard(log_key: str) -> None:
             path.with_suffix(".csv").unlink(missing_ok=True)
 
 
-def keep_unrecorded(csv_file: str, log_key: str, cloud_path: str, check: Dict[str, Any]) -> None:
-    """Keep a CSV with the ``record_check`` arguments that could not be written to the log."""
-    keep(csv_file, f"{Path(cloud_path).parts[0]}/unrecorded/{log_key}.csv")
-    note = PENDING_DIR / Path(cloud_path).parts[0] / "unrecorded" / f"{log_key}.json"
+def keep_unrecorded(
+    csv_file: Optional[str], log_key: str, cloud_path: Optional[str], check: Dict[str, Any]
+) -> None:
+    """
+    Keep a CSV with the ``record_check`` arguments that could not be written to the log.
+
+    Without a CSV, because the extraction gave no rows, both paths are None.
+    """
+    folder = f"{Path(cloud_path).parts[0] if cloud_path else 'no_rows'}/unrecorded"
+    if csv_file:
+        keep(csv_file, f"{folder}/{log_key}.csv")
+    note = PENDING_DIR / folder / f"{log_key}.json"
+    note.parent.mkdir(parents=True, exist_ok=True)
     # Written whole or not at all; without it the CSV is ignored.
     partial = note.with_suffix(".partial")
     partial.write_text(json.dumps({"cloud_path": cloud_path, "check": check}))
@@ -62,12 +71,15 @@ def keep_unrecorded(csv_file: str, log_key: str, cloud_path: str, check: Dict[st
 async def record_unrecorded(log_key: str = "*") -> None:
     """Try again to write kept checks to the log. Their CSVs then wait to be uploaded."""
     for note in find_unrecorded(log_key):
-        if not note.with_suffix(".csv").exists():
-            note.unlink()  # recorded: the CSV moves after that, and only its note was left
-            continue
         try:
             kept = json.loads(note.read_text())
+            if kept["cloud_path"] and not note.with_suffix(".csv").exists():
+                note.unlink()  # recorded: the CSV moves after that, and only its note was left
+                continue
             await StatementLogOperations.record_check(note.stem, **kept["check"])
+            if not kept["cloud_path"]:
+                note.unlink()
+                continue
             target = PENDING_DIR / kept["cloud_path"]
             target.parent.mkdir(parents=True, exist_ok=True)
             note.with_suffix(".csv").replace(target)

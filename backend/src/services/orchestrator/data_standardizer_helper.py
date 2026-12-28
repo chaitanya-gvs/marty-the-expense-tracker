@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import pandas as pd
 
-from src.services.database_manager.operations import StatementLogOperations
+from src.services.accounts.keys import PARSER_KEYS
+from src.services.database_manager.operations import AccountOperations, StatementLogOperations
+from src.services.orchestrator.statement_extractor_helper import check_extraction
 from src.services.statement_processor import pending_csv
-from src.services.statement_processor.reconciliation import rows_may_be_saved
+from src.services.statement_processor.reconciliation import rows_may_be_saved, why_held
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -63,6 +65,8 @@ class DataStandardizerHelper:
         self.sort_transactions_by_date = sort_transactions_by_date
         self.emit = emit
         self.log_extra = log_extra
+        # Statements of an older version that this run checked and held.
+        self.held: Set[str] = set()
 
     async def process(
         self, override: bool = False, job_id: str | None = None, only: str | None = None
@@ -136,6 +140,7 @@ class DataStandardizerHelper:
             all_valid_data: List[Dict[str, Any]] = []
             all_flagged_data: List[Dict[str, Any]] = []
             valid_csv_keys: Set[str] = set()
+            names = {f["name"] for f in csv_files_only}
 
             # Process each CSV file
             for cloud_file_info in csv_files_only:
@@ -157,6 +162,18 @@ class DataStandardizerHelper:
                             data={"cloud_file": cloud_file, "reason": "already_db_inserted"},
                         )
                         continue
+
+                    if log is None and csv_key not in unrecorded and "splitwise" not in cloud_file.lower():
+                        # An older version stored it without a check. What it already saved stays as it is.
+                        unchecked = await StatementLogOperations.get_log(csv_key)
+                        if unchecked and unchecked["status"] != "db_inserted":
+                            named = unchecked["csv_cloud_path"]
+                            if named in names and named != cloud_file:
+                                continue  # that file is checked instead
+                            log = await self._check_stored(unchecked, cloud_file)
+                            if log is None:
+                                continue
+                            checked[csv_key] = log
 
                     if csv_key in unrecorded or log and not (
                         rows_may_be_saved(log) and log["csv_cloud_path"] == cloud_file
@@ -298,3 +315,59 @@ class DataStandardizerHelper:
                 data={"error": str(e)},
             )
             return [], set()
+
+    async def _check_stored(self, log: Dict[str, Any], cloud_file: str) -> Optional[Dict[str, Any]]:
+        """
+        Check a stored CSV against its statement's printed totals, without extracting it again.
+
+        Returns the log row with the check, or None if there was nothing to
+        check with, which the log then says. Raises if the check is not recorded.
+        """
+        key, name = log["normalized_filename"], Path(cloud_file).name
+        account_slug = _extract_search_pattern_from_csv_filename(name)
+        account = await AccountOperations.get_account_by_slug(account_slug)
+        csv_file, pdf = self.temp_dir / name, self.temp_dir / f"{key}.pdf"
+        pdf_path = log["unlocked_cloud_path"] or f"{Path(cloud_file).parts[0]}/unlocked_statements/{key}.pdf"
+
+        problem = None
+        if not account or account["parser_key"] not in PARSER_KEYS:
+            problem = "its account no longer exists or has no statement parser"
+        else:
+            for what, cloud_path, target in (("CSV", cloud_file, csv_file), ("PDF", pdf_path, pdf)):
+                try:
+                    result = await asyncio.to_thread(self.cloud_storage.download_file, cloud_path, str(target))
+                    error = None if result.get("success") else result.get("error")
+                except Exception as e:
+                    result, error = {}, e
+                if not result.get("success"):
+                    problem = f"its {what} could not be downloaded from {cloud_path} ({error})"
+                    break
+        if problem:
+            message = f"{name} was not saved: it was never checked against the printed totals, and {problem}"
+            logger.error(message, extra=self.log_extra())
+            self.emit(
+                "standardization_file_failed", "standardization", message,
+                level="error", data={"cloud_file": cloud_file, "error": problem},
+            )
+            await StatementLogOperations.set_error(key, message)
+            return None
+
+        check = await check_extraction(
+            self.transaction_standardizer, str(csv_file), str(pdf), account_slug, account["parser_key"],
+            self.log_extra(),
+        )
+        # The file stays where it is: the log decides whether it may be saved.
+        await StatementLogOperations.record_check(
+            key, provider=None, model=None, cost=None, reconciliation=check.as_json(), held=not check.ok,
+            **{"csv_cloud_path" if check.ok else "held_csv_path": cloud_file},
+        )
+        if not check.ok:
+            self.held.add(key)
+            logger.warning(f"Holding {name}: {why_held(check)}", extra=self.log_extra())
+            self.emit(
+                "statement_held", "standardization",
+                f"Held {name} for review: {why_held(check)}",
+                level="warning",
+                data={"filename": name, "log_key": key, "account": log["account_nickname"], **check.as_json()},
+            )
+        return await StatementLogOperations.get_log(key)

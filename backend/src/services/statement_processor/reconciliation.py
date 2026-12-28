@@ -12,7 +12,7 @@ TOLERANCE = Decimal("1.00")
 @dataclass(frozen=True)
 class Reconciliation:
     ok: bool
-    # "parse_failed": none of the extracted rows could be used, so there was nothing to compare.
+    # "parse_failed": no usable rows were extracted, so there was nothing to compare.
     reason: Literal["matched", "mismatch", "no_totals", "parse_failed"]
     printed_change: Decimal | None  # closing - opening
     extracted_change: Decimal | None  # card: debits - credits; savings: credits - debits
@@ -26,6 +26,17 @@ class Reconciliation:
         """For storage and events: amounts as strings, None where there is none."""
         amounts = {k: v for k, v in asdict(self).items() if k not in ("ok", "reason")}
         return {"reason": self.reason} | {k: None if v is None else f"{v:.2f}" for k, v in amounts.items()}
+
+
+# The check of a reply that was paid for but holds no table.
+NOTHING_EXTRACTED = Reconciliation(False, "parse_failed", None, None, None, None, None, None, None)
+
+
+def why_held(check: Reconciliation) -> str:
+    return {
+        "no_totals": "its printed totals could not be read",
+        "parse_failed": "none of its rows could be used",
+    }.get(check.reason, "its rows do not add up to the printed totals")
 
 
 def rows_may_be_saved(log: dict[str, Any] | None) -> bool:

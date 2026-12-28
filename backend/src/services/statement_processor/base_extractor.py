@@ -25,7 +25,12 @@ class StatementExtractor(ABC):
 
     @abstractmethod
     def _extract(self, pdf_path: Path, parser_key: str) -> Dict[str, Any]:
-        """Return ``success`` with ``table_data``, or a failure with ``error``."""
+        """
+        Return ``success`` with ``table_data``, or a failure with ``error``.
+
+        A failure whose reply was paid for but cannot be used has the
+        ``error_kind`` "bad_response": the caller must not simply try again.
+        """
 
     def extract_from_pdf(self, pdf_path: str, parser_key: str, account_slug: str, save_results: bool = True, email_date: str = None) -> Dict[str, Any]:
         """
@@ -40,7 +45,7 @@ class StatementExtractor(ABC):
 
         Returns:
             ``success``, ``provider``, ``model``, ``cost_usd`` and either
-            ``error``, or ``table_data``, ``kept_pages`` and, for a written CSV,
+            ``error`` (and perhaps ``error_kind``, see ``_extract``), or ``table_data``, ``kept_pages`` and, for a written CSV,
             ``saved_path``, ``row_count`` and ``csv_intended_cloud_path``
         """
         origin = {"provider": self.provider, "model": self.model, "cost_usd": None}
@@ -58,6 +63,14 @@ class StatementExtractor(ABC):
                 extraction_result["saved_path"] = self._save_csv(
                     extraction_result, pdf_path, account_slug, email_date
                 )
+                if not extraction_result["saved_path"]:
+                    del extraction_result["saved_path"]
+                    return {
+                        **extraction_result,
+                        "success": False,
+                        "error": "No rows could be read from the extracted table",
+                        "error_kind": "bad_response",
+                    }
 
             logger.info(f"Successfully extracted data from {pdf_path.name}")
             return extraction_result

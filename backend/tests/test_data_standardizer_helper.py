@@ -72,6 +72,7 @@ def _make_helper(
 @pytest.fixture(autouse=True)
 def nothing_held(monkeypatch):
     monkeypatch.setattr(StatementLogOperations, "get_checked_statements", AsyncMock(return_value={}))
+    monkeypatch.setattr(StatementLogOperations, "get_log", AsyncMock(return_value=None))
 
 
 # ---------------------------------------------------------------------------
