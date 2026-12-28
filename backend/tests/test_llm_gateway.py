@@ -8,12 +8,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-import litellm
+import httpx
 import pytest
 from pydantic import BaseModel
 
 from src.services.llm import gateway
 from src.services.llm.gateway import Connection, LLMError
+
+# Never `import litellm` here: only the gateway's import of it is offline.
+litellm = gateway.litellm
 
 BACKEND = Path(__file__).resolve().parents[1]
 SECRET = "sk-test-SECRET123"
@@ -79,7 +82,43 @@ def test_named_providers_are_routed_by_prefix(calls, provider):
     ask(Connection(provider, SECRET), "some-model")
 
     assert [c["model"] for c in calls] == [f"{provider}/some-model"] * 2
-    assert all(c["base_url"] is None for c in calls)
+    assert all(c["base_url"] == gateway.OFFICIAL_BASE_URLS[provider] for c in calls)
+
+
+@pytest.mark.parametrize(
+    "provider, model, url",
+    [
+        ("openai", "gpt-4o", "https://api.openai.com/v1/chat/completions"),
+        ("anthropic", "claude-sonnet-4-5", "https://api.anthropic.com/v1/messages"),
+        (
+            "gemini",
+            "gemini-2.5-flash",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        ),
+    ],
+)
+def test_base_url_variables_cannot_redirect_a_key(monkeypatch, provider, model, url):
+    """Real LiteLLM routing, stopped at the HTTP client."""
+    for name in (
+        "OPENAI_BASE_URL",
+        "OPENAI_API_BASE",
+        "ANTHROPIC_API_BASE",
+        "ANTHROPIC_BASE_URL",
+        "GEMINI_API_BASE",
+    ):
+        monkeypatch.setenv(name, "http://elsewhere.invalid")
+    sent = []
+
+    def send(self, request, **kwargs):
+        sent.append(str(request.url))
+        return httpx.Response(401, json={"error": {"message": "no"}}, request=request)
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+
+    with pytest.raises(LLMError):
+        ask(Connection(provider, SECRET), model)
+
+    assert sent == [url]
 
 
 def test_custom_endpoint_uses_openai_format(calls):
@@ -117,8 +156,22 @@ def test_landingai_cannot_complete(calls):
     assert not calls
 
 
-def test_key_is_not_in_repr():
-    assert SECRET not in repr(Connection("openai", SECRET))
+def test_key_and_url_are_not_in_repr():
+    text = repr(Connection("custom", SECRET, "http://user:hunter2@models.local/v1"))
+    assert SECRET not in text
+    assert "hunter2" not in text
+
+
+def gateway_locals(error):
+    """What a traceback that captures local variables would show of the gateway."""
+    shown = []
+    frame = error.__traceback__
+    while frame:
+        if frame.tb_frame.f_code.co_filename == gateway.__file__:
+            shown.append(repr(frame.tb_frame.f_locals))
+        frame = frame.tb_next
+    assert shown
+    return "".join(shown)
 
 
 def test_native_schema_is_requested_when_supported(calls, monkeypatch):
@@ -192,6 +245,7 @@ def test_errors_are_classified_and_scrubbed(calls, caplog, error, kind):
     assert e.__cause__ is None
     assert e.__context__ is None
     assert SECRET not in caplog.text
+    assert SECRET not in gateway_locals(e)
 
 
 @pytest.mark.parametrize(
@@ -210,12 +264,13 @@ def test_unparseable_reply_is_bad_response(calls, caplog, response):
     calls.respond = lambda kwargs: response
 
     with pytest.raises(LLMError) as caught:
-        ask(Connection("openai", SECRET))
+        ask(Connection("openai", "sk-test-KEY456"))
 
     assert caught.value.kind == "bad_response"
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is None
     assert SECRET not in str(caught.value)
+    assert "sk-test-KEY456" not in gateway_locals(caught.value)
 
 
 def test_cost_is_reported_when_known(calls, monkeypatch):
@@ -307,6 +362,8 @@ def test_suggested_models():
 
 
 def test_importing_gateway_disables_telemetry():
+    cost_map = litellm.litellm_core_utils.get_model_cost_map
+    assert cost_map.get_model_cost_map_source_info()["is_env_forced"] is True
     assert litellm.telemetry is False
     assert litellm.turn_off_message_logging is True
     assert all(logging.getLogger(name).disabled for name in ("LiteLLM", "LiteLLM Router", "LiteLLM Proxy"))

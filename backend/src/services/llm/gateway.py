@@ -40,6 +40,14 @@ ErrorKind = Literal["auth", "not_found", "unsupported", "rate_limit", "connectio
 TIMEOUT_SECONDS = 300
 PROBE_WORD = "marmalade"
 
+# Always passed: left empty, LiteLLM takes the address from variables such as
+# OPENAI_BASE_URL and sends the key there. Each is in the form LiteLLM expects.
+OFFICIAL_BASE_URLS = {
+    "openai": "https://api.openai.com/v1",
+    "anthropic": "https://api.anthropic.com/v1/messages",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta",
+}
+
 _KIND_BY_STATUS: dict[int, ErrorKind] = {
     400: "unsupported",
     401: "auth",
@@ -58,7 +66,7 @@ class Connection:
     # "landingai" only carries that key; no model call accepts it.
     provider: Provider | Literal["landingai"]
     api_key: str | None = field(repr=False)
-    base_url: str | None = None  # "custom" only
+    base_url: str | None = field(default=None, repr=False)  # "custom" only
 
 
 @dataclass(frozen=True)
@@ -106,7 +114,7 @@ def _route(connection: Connection, model: str) -> dict:
         raise LLMError("auth", f"No API key is set for {provider}")
     return {
         "model": f"{provider}/{model.removeprefix(provider + '/')}",
-        "base_url": None,
+        "base_url": OFFICIAL_BASE_URLS[provider],
         "api_key": connection.api_key,
     }
 
@@ -183,6 +191,7 @@ def complete_structured(
             f"{instructions}\n\nReply with JSON only, matching this JSON schema:\n"
             f"{json.dumps(schema.model_json_schema())}"
         )
+    model_id = route["model"]
     messages = [
         {"role": "system", "content": instructions},
         {"role": "user", "content": _content(pdf, text, images)},
@@ -193,13 +202,14 @@ def complete_structured(
         response = litellm.completion(**route, **extra, messages=messages, timeout=TIMEOUT_SECONDS)
     except Exception as error:
         failure = _classify(error)
+    del route  # holds the key; a traceback that captures locals must not show it
     if failure:
         # Raised outside the handler so the provider's exception is not chained.
         raise failure
 
     return Completion(
         data=_parse(response, schema),
-        cost_usd=_cost(response, connection, route["model"]),
+        cost_usd=_cost(response, connection, model_id),
         model=model,
     )
 
