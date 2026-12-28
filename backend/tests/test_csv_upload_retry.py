@@ -3,13 +3,16 @@ A CSV that never reached cloud storage is uploaded again, not treated as done.
 Run from backend/ with: poetry run pytest tests/test_csv_upload_retry.py -v
 (needs the scratch Postgres, see conftest.scratch_db)
 """
+from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from src.services.database_manager.operations import StatementLogOperations
+from src.services.orchestrator import statement_extractor_helper as helper_module
 from src.services.orchestrator import statement_workflow as workflow_module
 from src.services.statement_processor import pending_csv
+from src.services.statement_processor.totals import Totals
 from tests.test_empty_statement import _block, _helper, _log_row, _pdf, _statement, _status
 
 CLOUD_PATH = "2026-11/extracted_data/axis_bank_savings_20261114.csv"
@@ -21,6 +24,12 @@ NOT_UPLOADED = {"success": False, "error": "storage unavailable"}
 def pending_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(pending_csv, "PENDING_DIR", tmp_path / "pending_csv")
     return tmp_path / "pending_csv"
+
+
+@pytest.fixture(autouse=True)
+def matching_totals(monkeypatch):
+    totals = Totals("savings", Decimal("1000.00"), Decimal("900.00"), Decimal("100.00"), Decimal("0.00"))
+    monkeypatch.setattr(helper_module, "read_totals", lambda *_: totals)
 
 
 def _workflow():

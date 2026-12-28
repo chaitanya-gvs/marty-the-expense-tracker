@@ -1,5 +1,5 @@
 """Check a statement's extracted rows against the totals the bank printed on it."""
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
@@ -20,6 +20,11 @@ class Reconciliation:
     printed_credits: Decimal | None
     extracted_debits: Decimal | None
     extracted_credits: Decimal | None
+
+    def as_json(self) -> dict[str, str | None]:
+        """For storage and events: amounts as strings, None where there is none."""
+        amounts = {k: v for k, v in asdict(self).items() if k not in ("ok", "reason")}
+        return {"reason": self.reason} | {k: None if v is None else f"{v:.2f}" for k, v in amounts.items()}
 
 
 def _amount(row: dict[str, Any]) -> Decimal | None:

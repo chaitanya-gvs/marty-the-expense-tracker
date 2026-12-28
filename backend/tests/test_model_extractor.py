@@ -5,6 +5,7 @@ No model is called: the gateway and the LandingAI client are fakes.
 """
 import logging
 import os
+from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
 import fitz
@@ -19,6 +20,7 @@ from src.services.statement_processor import document_extractor, model_extractor
 from src.services.statement_processor.document_extractor import DocumentExtractor, get_document_extractor
 from src.services.statement_processor.model_extractor import ModelExtractor
 from src.services.statement_processor.schemas import AxisBankSavingsAccount
+from src.services.statement_processor.totals import Totals
 from tests.test_empty_statement import _helper, _statement
 
 KEY = "sk-very-private-1234"
@@ -215,6 +217,42 @@ def test_bad_response_is_failure_not_empty(model, pdf, table):
     assert result["cost_usd"] == 0.01  # it was still paid for
 
 
+def _html(*rows, attributes=""):
+    cells = "".join(f"<tr>{''.join(f'<td{attributes}>{c}</td>' for c in row)}</tr>" for row in rows)
+    header = "".join(f"<th>{h}</th>" for h in ("Date", "Transaction Details", "Chq No", "Withdrawal", "Deposits"))
+    return f"<table><thead><tr>{header}</tr></thead><tbody>{cells}</tbody></table>"
+
+
+def test_html_table_keeps_its_columns(model, pdf):
+    model.table = _html(
+        ("01/11/2026", "UPI<br>shop", "", "1,100.00", ""), ("02/11/2026", "Salary &amp; bonus", "", "", "900.00")
+    )
+
+    result = _model_extractor().extract_from_pdf(str(pdf), PARSER, "axis")
+
+    rows = pd.read_csv(result["saved_path"], dtype=str, keep_default_na=False).values.tolist()
+    assert rows == [["01/11/2026", "UPI shop", "", "1,100.00", ""], ["02/11/2026", "Salary & bonus", "", "", "900.00"]]
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        _html(("01/11/2026", "UPI shop", "", "100.00", ""), ("02/11/2026", "Salary", "900.00")),
+        _html(("01/11/2026", "UPI shop", "", "100.00", "", "5.00")),
+        _html(("01/11/2026", "UPI shop", "", "100.00", ""), attributes=' colspan="2"'),
+        _html(),
+    ],
+    ids=["missing-cells", "extra-cell", "merged-cells", "no-rows"],
+)
+def test_misshapen_html_table_is_a_bad_response(model, pdf, table):
+    model.table = table
+
+    result = _model_extractor().extract_from_pdf(str(pdf), PARSER, "axis")
+
+    assert (result["success"], result["error_kind"]) == (False, "bad_response")
+    assert "saved_path" not in result
+
+
 @pytest.mark.parametrize("build", [_model_extractor, _landingai_extractor])
 def test_extractor_does_not_upload(model, landingai, pdf, monkeypatch, build):
     from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
@@ -272,8 +310,11 @@ async def _process(tmp_path, monkeypatch, pdf, upload_result):
 
     monkeypatch.setattr(module.pending_csv, "PENDING_DIR", tmp_path / "pending")
     log = MagicMock(
-        check_already_extracted=AsyncMock(return_value=False), update_status=AsyncMock(), set_error=AsyncMock()
+        get_log=AsyncMock(return_value=None), record_check=AsyncMock(),
+        check_already_extracted=AsyncMock(return_value=False), update_status=AsyncMock(), set_error=AsyncMock(),
     )
+    totals = Totals("savings", Decimal("1000.00"), Decimal("900.00"), Decimal("100.00"), Decimal("0.00"))
+    monkeypatch.setattr(module, "read_totals", lambda *_: totals)
     monkeypatch.setattr(module, "StatementLogOperations", log)
     unlocked = pdf.rename(tmp_path / "axis_bank_savings_20261114.pdf")
     helper = _helper(tmp_path, _model_extractor(), unlocked)

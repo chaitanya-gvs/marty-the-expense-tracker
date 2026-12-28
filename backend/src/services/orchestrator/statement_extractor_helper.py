@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
 
+import pandas as pd
+
 from src.services.database_manager.operations import StatementLogOperations
+from src.services.llm.settings_store import NoModelConfigured
 from src.services.statement_processor import pending_csv
 from src.services.statement_processor.base_extractor import StatementExtractor
 from src.services.statement_processor.empty_statement import is_empty_statement
+from src.services.statement_processor.reconciliation import Reconciliation, reconcile
+from src.services.statement_processor.totals import read_totals
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -22,6 +29,7 @@ class StatementExtractorHelper:
         self,
         get_document_extractor: Callable[[], Awaitable[StatementExtractor]],
         cloud_storage: Any,
+        transaction_standardizer: Any,
         unlock_pdf_async: Callable,
         check_unlocked_pdf_in_gcs: Callable,
         check_statement_already_extracted: Callable,
@@ -31,6 +39,7 @@ class StatementExtractorHelper:
     ) -> None:
         self.get_document_extractor = get_document_extractor
         self.cloud_storage = cloud_storage
+        self.transaction_standardizer = transaction_standardizer
         self.unlock_pdf_async = unlock_pdf_async
         self.check_unlocked_pdf_in_gcs = check_unlocked_pdf_in_gcs
         self.check_statement_already_extracted = check_statement_already_extracted
@@ -47,6 +56,11 @@ class StatementExtractorHelper:
         """
         Process statement for data extraction and unlock PDF.
 
+        The extracted rows are checked against the totals printed on the
+        statement. If they do not add up, the statement is held: its CSV goes to
+        ``held/``, never to ``extracted_data/``, and the result is ``{"held": True}``.
+        A held statement is not extracted again unless override=True.
+
         A CSV kept from a failed upload is uploaded instead of extracting again.
 
         3-tier skip logic (applied when override=False):
@@ -54,6 +68,8 @@ class StatementExtractorHelper:
           Tier 2 — Unlocked PDF already in GCS? → download it, skip local unlock, run extraction
           Tier 3 — Neither                    → full path: unlock locally, extract, upload both
         When override=True all tiers are bypassed and the full path is always taken.
+
+        Raises NoModelConfigured if there is nothing to extract with.
         """
         try:
             temp_file_path = statement_data["temp_file_path"]
@@ -68,8 +84,13 @@ class StatementExtractorHelper:
             unlocked_path = None
 
             if not override:
+                log = await StatementLogOperations.get_log(log_key)
+                if log and log["status"] == "held":
+                    logger.info(f"{normalized_filename} is held for review", extra=self.log_extra())
+                    return {"held": True}
+
                 kept = pending_csv.find(log_key)
-                if kept:
+                if kept and pending_csv.may_upload(log):
                     return await self._upload_kept_csv(kept[-1], normalized_filename, account_nickname, job_id)
 
                 # Tier 1: CSV already extracted? Check DB first, fall back to GCS scan.
@@ -165,13 +186,15 @@ class StatementExtractorHelper:
                 return await self._record_empty_statement(log_key, normalized_filename, account_nickname, job_id)
 
             # Extract data from unlocked PDF
+            document_extractor = await self.get_document_extractor()
             self.emit(
                 "extraction_started", "extraction",
                 f"Extracting transactions from {normalized_filename} ({account_nickname})",
                 data={"filename": normalized_filename, "account": account_nickname},
             )
-            document_extractor = await self.get_document_extractor()
-            extraction_result = document_extractor.extract_from_pdf(
+            # In a thread: it can take minutes, and the server has one event loop.
+            extraction_result = await asyncio.to_thread(
+                document_extractor.extract_from_pdf,
                 pdf_path=unlocked_path,
                 parser_key=parser_key,
                 account_slug=account_slug,
@@ -195,10 +218,28 @@ class StatementExtractorHelper:
                     },
                 )
 
-
             if extraction_result.get("success"):
                 if extraction_result.get("saved_path"):
-                    csv_cloud_path = self._upload_csv(extraction_result, account_slug, unlocked_path)
+                    check = await self._check(extraction_result["saved_path"], unlocked_path, account_slug, parser_key)
+                    await StatementLogOperations.record_check(
+                        log_key,
+                        provider=extraction_result.get("provider"),
+                        model=extraction_result.get("model"),
+                        cost=extraction_result.get("cost_usd"),
+                        reconciliation=check.as_json(),
+                        held=not check.ok,
+                    )
+                    # Copies of an earlier extraction, which this one replaces.
+                    pending_csv.discard(log_key)
+                    if not check.ok:
+                        return await self._hold(
+                            check, extraction_result, log_key, statement_data, unlocked_path, job_id
+                        )
+
+                    csv_cloud_path = self._upload_csv(
+                        extraction_result["saved_path"], extraction_result["csv_intended_cloud_path"],
+                        account_slug, unlocked_path,
+                    )
                     if csv_cloud_path:
                         extraction_result["csv_cloud_path"] = csv_cloud_path
 
@@ -219,9 +260,7 @@ class StatementExtractorHelper:
                 # pdf_unlocked so the next run knows to retry extraction.
                 csv_cloud_path = extraction_result.get("csv_cloud_path")
                 saved_path = extraction_result.get("saved_path")
-                if csv_cloud_path:
-                    pending_csv.discard(log_key)
-                elif saved_path:
+                if saved_path and not csv_cloud_path:
                     self._keep_csv(saved_path, extraction_result.get("csv_intended_cloud_path"), normalized_filename)
 
                 if csv_cloud_path or saved_path:
@@ -269,6 +308,8 @@ class StatementExtractorHelper:
                     )
                 return None
 
+        except NoModelConfigured:
+            raise  # the same for every statement, so the caller stops
         except Exception as e:
             logger.error("Error processing statement extraction", exc_info=True, extra=self.log_extra())
             self.emit(
@@ -291,14 +332,76 @@ class StatementExtractorHelper:
                     )
             return None
 
+    async def _check(
+        self, csv_file: str, unlocked_pdf: str, account_slug: str, parser_key: str
+    ) -> Reconciliation:
+        """
+        Compare the rows that would be saved with the statement's printed totals.
+
+        Whatever cannot be read or standardized counts as nothing, so it fails
+        the check. Raising instead would pay for the extraction again on every run.
+        """
+        try:
+            # The same steps as when the CSV is read back from cloud storage to be saved.
+            standardized = await self.transaction_standardizer.process_with_dynamic_method(
+                pd.read_csv(csv_file), account_slug, Path(csv_file).name
+            )
+            rows = standardized.to_dict("records")
+        except Exception:
+            logger.error(f"Could not standardize {Path(csv_file).name}", exc_info=True, extra=self.log_extra())
+            rows = []
+        try:
+            totals = read_totals(unlocked_pdf, parser_key)
+        except Exception:
+            logger.error(f"Could not read the totals of {Path(csv_file).name}", exc_info=True, extra=self.log_extra())
+            totals = None
+
+        check = reconcile(rows, totals)
+        # A CSV always has rows. None left is a failure, even if the statement says nothing moved.
+        if check.ok and all(row.get("_skip_reason") for row in rows):
+            check = replace(check, ok=False, reason="mismatch")
+        return check
+
+    async def _hold(
+        self, check: Reconciliation, extraction_result: Dict[str, Any], log_key: str,
+        statement_data: Dict[str, Any], source_pdf: str, job_id: Optional[str],
+    ) -> Dict[str, Any]:
+        """Put a held statement's CSV aside for review. The log already says it is held."""
+        filename = statement_data["normalized_filename"]
+        saved_path = extraction_result["saved_path"]
+        month = Path(extraction_result["csv_intended_cloud_path"]).parts[0]
+        held_path = f"{month}/held/{log_key}.csv"
+
+        if self._upload_csv(saved_path, held_path, statement_data["account_slug"], source_pdf):
+            await StatementLogOperations.update_status(log_key, "held", held_csv_path=held_path, job_id=job_id)
+        else:
+            self._keep_csv(saved_path, held_path, filename)
+
+        reason = (
+            "its printed totals could not be read" if check.reason == "no_totals"
+            else "its rows do not add up to the printed totals"
+        )
+        logger.warning(f"Holding {filename}: {reason}", extra=self.log_extra())
+        self.emit(
+            "statement_held", "extraction",
+            f"Held {filename} for review: {reason}",
+            level="warning",
+            data={
+                "filename": filename,
+                "log_key": log_key,
+                "account": statement_data["account_nickname"],
+                **check.as_json(),
+            },
+        )
+        return {"held": True, "extraction_schema": extraction_result.get("extraction_schema")}
+
     def _upload_csv(
-        self, extraction_result: Dict[str, Any], account_slug: str, source_pdf: str
+        self, csv_file: str, cloud_path: str, account_slug: str, source_pdf: str
     ) -> Optional[str]:
-        """Upload the extracted CSV; return its cloud path, or None if it did not upload."""
-        cloud_path = extraction_result["csv_intended_cloud_path"]
+        """Upload an extracted CSV; return its cloud path, or None if it did not upload."""
         try:
             upload_result = self.cloud_storage.upload_file(
-                local_file_path=extraction_result["saved_path"],
+                local_file_path=csv_file,
                 cloud_path=cloud_path,
                 content_type="text/csv",
                 metadata={
@@ -317,13 +420,13 @@ class StatementExtractorHelper:
         return None
 
     def _keep_csv(self, saved_path: str, cloud_path: Optional[str], normalized_filename: str) -> None:
-        """Hold on to a CSV that did not upload. Without a copy, the next run extracts again."""
+        """Keep a CSV that did not upload. Without a copy, the next run extracts again."""
         try:
             pending_csv.keep(saved_path, cloud_path)
             message = f"Could not upload the CSV for {normalized_filename}; the next run will retry the upload"
         except Exception:
             logger.warning(f"Failed to keep CSV for {normalized_filename}", exc_info=True, extra=self.log_extra())
-            message = f"Could not upload the CSV for {normalized_filename}; the next run will extract it again"
+            message = f"Could not upload or keep the CSV for {normalized_filename}; it must be extracted again"
         self.emit(
             "gcs_upload_failed", "gcs_upload", message,
             level="warning", data={"filename": normalized_filename},

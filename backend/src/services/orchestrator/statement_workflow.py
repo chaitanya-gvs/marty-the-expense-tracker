@@ -33,7 +33,7 @@ from src.services.database_manager.operations import AccountOperations, Statemen
 from src.services.email_ingestion.client import EmailClient
 from src.services.email_ingestion.token_manager import TokenManager
 from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
-from src.services.llm.settings_store import resolve
+from src.services.llm.settings_store import NoModelConfigured, resolve
 from src.services.statement_processor.base_extractor import StatementExtractor
 from src.services.statement_processor.document_extractor import get_document_extractor
 from .transaction_standardizer import TransactionStandardizer
@@ -108,6 +108,7 @@ def _build_completion_data(workflow_results: dict) -> dict:
         # Statement pipeline
         "statements_downloaded": workflow_results.get("total_statements_downloaded", 0),
         "statements_processed": workflow_results.get("total_statements_processed", 0),
+        "statements_held": workflow_results.get("total_statements_held", 0),
         "splitwise_transactions": workflow_results.get("splitwise_transaction_count", 0),
         # Insertions breakdown
         "email_inserted": email_inserted,
@@ -144,6 +145,8 @@ def _build_completion_message(workflow_results: dict) -> str:
         parts.append(f"{workflow_results['dedup_confirmed']} dedup confirmed")
     if review_total:
         parts.append(f"{review_total} sent to review queue")
+    if workflow_results.get("total_statements_held", 0):
+        parts.append(f"{workflow_results['total_statements_held']} statement(s) held for review")
 
     return "Workflow complete — " + ", ".join(parts)
 
@@ -226,6 +229,7 @@ class StatementWorkflow:
         self._extractor_helper = StatementExtractorHelper(
             get_document_extractor=self._get_document_extractor,
             cloud_storage=self.cloud_storage,
+            transaction_standardizer=self.transaction_standardizer,
             unlock_pdf_async=self._unlock_pdf_async,
             check_unlocked_pdf_in_gcs=self._check_unlocked_pdf_in_gcs,
             check_statement_already_extracted=self.check_statement_already_extracted,
@@ -615,6 +619,20 @@ class StatementWorkflow:
                                     )
                                     continue
 
+                                # A held statement waits for the user. Without a stored PDF it is
+                                # downloaded once more, to have one to extract again from.
+                                log = await StatementLogOperations.get_log(log_key)
+                                if (
+                                    log and log["status"] == "held" and log["unlocked_cloud_path"]
+                                    and not getattr(self, "override", False)
+                                ):
+                                    self._emit(
+                                        "pdf_skipped_held", "pdf_download",
+                                        f"Skipped {original_filename} — held for review",
+                                        data={"filename": original_filename, "log_key": log_key},
+                                    )
+                                    continue
+
                                 self._emit(
                                     "pdf_download_started", "pdf_download",
                                     f"Downloading attachment: {original_filename}",
@@ -861,25 +879,37 @@ class StatementWorkflow:
             logger.error("Error checking unlocked PDF in GCS", exc_info=True, extra=self._log_extra())
             return None
 
+    @staticmethod
+    def _last_day(month: str) -> date:
+        """The last day of a "YYYY-MM" month."""
+        year_num, month_num = int(month[:4]), int(month[5:])
+        return date(year_num, month_num, calendar.monthrange(year_num, month_num)[1])
+
     async def _advance_statement_dates(self, outcomes: List[Tuple[Dict[str, Any], bool]]) -> None:
         """Move each account's last_statement_date to its latest finished month.
 
         The retrieval window starts from this date, so it never moves to or past
-        a month whose statement is still unfinished.
+        a month whose statement is still unfinished, whether in this run or held
+        since an earlier one.
         """
         done: Dict[str, List[date]] = {}
         unfinished: Dict[str, List[date]] = {}
         for statement_data, finished in outcomes:
             try:
                 stmt_month = self._get_previous_month_folder(statement_data["email_date"])
-                year_num, month_num = int(stmt_month[:4]), int(stmt_month[5:])
-                last_day = date(year_num, month_num, calendar.monthrange(year_num, month_num)[1])
-                (done if finished else unfinished).setdefault(statement_data["account_id"], []).append(last_day)
+                (done if finished else unfinished).setdefault(statement_data["account_id"], []).append(
+                    self._last_day(stmt_month)
+                )
             except Exception as e:
                 logger.warning(f"Failed to date statement from {statement_data.get('sender_email')}: {e}", extra=self._log_extra())
 
         for account_id, days in done.items():
-            limit = min(unfinished.get(account_id, []), default=date.max)
+            try:
+                held = [self._last_day(m) for m in await StatementLogOperations.get_held_months(account_id)]
+            except Exception as e:
+                logger.warning(f"Failed to read held statements of {account_id}: {e}", extra=self._log_extra())
+                continue
+            limit = min(unfinished.get(account_id, []) + held, default=date.max)
             reached = max((d for d in days if d < limit), default=None)
             if reached is None:
                 continue
@@ -891,8 +921,11 @@ class StatementWorkflow:
                 logger.warning(f"Failed to update account dates for {account_id}: {e}", extra=self._log_extra())
 
     async def _upload_kept_csvs(self) -> None:
-        """Upload CSVs an earlier run extracted but could not store, so this run inserts them."""
-        for path in pending_csv.find():
+        """Upload CSVs an earlier run extracted but could not store, so this run inserts them.
+
+        Those of held statements only join the held ones.
+        """
+        for path in pending_csv.find() + pending_csv.find_held():
             if await pending_csv.upload(self.cloud_storage, path, job_id=self.job_id):
                 self._emit(
                     "gcs_uploaded", "gcs_upload",
@@ -1113,6 +1146,7 @@ class StatementWorkflow:
             "total_statements_downloaded": 0,
             "total_statements_uploaded": 0,
             "total_statements_processed": 0,
+            "total_statements_held": 0,
             "splitwise_processed": False,
             "splitwise_cloud_path": None,
             "splitwise_transaction_count": 0,
@@ -1227,7 +1261,10 @@ class StatementWorkflow:
                         _prev_year = _now.year if _now.month > 1 else _now.year - 1
                         expected_statement_month = f"{_prev_year}-{_prev_month:02d}"
 
+                        no_model: Optional[str] = None
                         for sender_email in statement_senders:
+                            if no_model:
+                                break
                             try:
                                 logger.info(f"Processing sender: {sender_email}", extra=self._log_extra())
 
@@ -1270,7 +1307,7 @@ class StatementWorkflow:
 
                                 # Process each statement
                                 outcomes: List[Tuple[Dict[str, Any], bool]] = []
-                                for statement_data in statements:
+                                for index, statement_data in enumerate(statements):
                                     try:
                                         # Extract data from statement
                                         extraction_result = await self._process_statement_extraction(statement_data, override=override)
@@ -1278,7 +1315,12 @@ class StatementWorkflow:
                                         outcomes.append((statement_data, bool(extraction_result) and any(
                                             extraction_result.get(k) for k in ("empty", "skipped", "csv_cloud_path")
                                         )))
-                                        if extraction_result:
+                                        if extraction_result and extraction_result.get("held"):
+                                            workflow_results["total_statements_held"] += 1
+                                            # Extracting it again starts from the stored PDF.
+                                            if await self._upload_unlocked_statement_to_cloud(statement_data, extraction_result):
+                                                workflow_results["total_statements_uploaded"] += 1
+                                        elif extraction_result:
                                             workflow_results["total_statements_processed"] += 1
 
                                             # Track if extraction was skipped
@@ -1309,6 +1351,16 @@ class StatementWorkflow:
                                             })
                                         else:
                                             workflow_results["errors"].append(f"Failed to extract data from {statement_data['normalized_filename']}")
+
+                                    except NoModelConfigured as e:
+                                        # Nothing can be extracted this run. Alerts and Splitwise do not need a model.
+                                        outcomes.extend((s, False) for s in statements[index:])
+                                        no_model = f"Statements were not extracted: {e}. Set up a model in Settings."
+                                        logger.error(no_model, extra=self._log_extra())
+                                        workflow_results["errors"].append(no_model)
+                                        self._emit("model_not_configured", "extraction", no_model, level="error")
+                                        await StatementLogOperations.set_error(statement_data["log_key"], no_model)
+                                        break
 
                                     except Exception as e:
                                         outcomes.append((statement_data, False))

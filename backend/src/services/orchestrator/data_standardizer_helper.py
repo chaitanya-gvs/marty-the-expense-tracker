@@ -92,6 +92,10 @@ class DataStandardizerHelper:
                 months.append(splitwise_month)
             months.sort()  # keep chronological order (oldest first)
 
+            # Held statements are never saved, not even under override. If they
+            # cannot be read this raises, and nothing is standardized.
+            held_keys = await StatementLogOperations.get_held_filenames()
+
             cloud_csv_files: List[Dict[str, Any]] = []
             db_inserted_keys: set = set()
             for month in months:
@@ -132,6 +136,15 @@ class DataStandardizerHelper:
                             "standardization_file_skipped", "standardization",
                             f"Skipping {Path(cloud_file).name} — already inserted",
                             data={"cloud_file": cloud_file, "reason": "already_db_inserted"},
+                        )
+                        continue
+
+                    if csv_key.removesuffix("_extracted") in held_keys:
+                        logger.info(f"Skipping {csv_key} — held", extra=self.log_extra())
+                        self.emit(
+                            "standardization_file_skipped", "standardization",
+                            f"Skipping {Path(cloud_file).name} — held for review",
+                            data={"cloud_file": cloud_file, "reason": "held"},
                         )
                         continue
 

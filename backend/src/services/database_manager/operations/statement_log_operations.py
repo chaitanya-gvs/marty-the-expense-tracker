@@ -1,13 +1,17 @@
 from __future__ import annotations
 
-from typing import List, Optional
+import json
+from typing import Any, List, Optional
 
 from sqlalchemy import text
 
 from ..connection import get_session_factory
+from ..models.statement_processing_log import STATEMENT_STATUSES
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+_STATUS_ORDER = f"ARRAY{list(STATEMENT_STATUSES)}"
 
 
 class StatementLogOperations:
@@ -34,7 +38,7 @@ class StatementLogOperations:
                 new_status = data.get("status", "downloaded")
 
                 await session.execute(
-                    text("""
+                    text(f"""
                         INSERT INTO statement_processing_log (
                             normalized_filename, account_id, account_nickname,
                             sender_email, email_date, statement_month,
@@ -56,10 +60,10 @@ class StatementLogOperations:
                             statement_month     = COALESCE(:statement_month, statement_processing_log.statement_month),
                             status              = CASE
                                 WHEN array_position(
-                                    ARRAY['downloaded','pdf_unlocked','pdf_stored','csv_extracted','csv_stored','db_inserted'],
+                                    {_STATUS_ORDER},
                                     :status
                                 ) > array_position(
-                                    ARRAY['downloaded','pdf_unlocked','pdf_stored','csv_extracted','csv_stored','db_inserted'],
+                                    {_STATUS_ORDER},
                                     statement_processing_log.status
                                 ) THEN :status
                                 ELSE statement_processing_log.status
@@ -138,15 +142,16 @@ class StatementLogOperations:
                 allowed_extra = {
                     "unlocked_cloud_path", "csv_cloud_path",
                     "transaction_count", "db_inserted_count", "job_id",
+                    "held_csv_path",
                 }
                 set_clauses = [
-                    """
+                    f"""
                     status = CASE
                         WHEN array_position(
-                            ARRAY['downloaded','pdf_unlocked','pdf_stored','csv_extracted','csv_stored','db_inserted'],
+                            {_STATUS_ORDER},
                             :status
                         ) > array_position(
-                            ARRAY['downloaded','pdf_unlocked','pdf_stored','csv_extracted','csv_stored','db_inserted'],
+                            {_STATUS_ORDER},
                             status
                         ) THEN :status
                         ELSE status
@@ -175,6 +180,88 @@ class StatementLogOperations:
                 await session.rollback()
                 logger.error("Failed to update status for %s", normalized_filename, exc_info=True)
                 return False
+
+    @staticmethod
+    async def record_check(
+        normalized_filename: str,
+        *,
+        provider: Optional[str],
+        model: Optional[str],
+        cost: Optional[float],
+        reconciliation: dict[str, Any],
+        held: bool,
+    ) -> None:
+        """Record an extraction and its check against the printed totals.
+
+        ``held`` sets the status whatever it was before, since an earlier CSV of
+        the statement must not be saved either. Otherwise the status is left for
+        update_status to advance. Raises if nothing was recorded: a hold that is
+        not written down would not hold.
+        """
+        async with get_session_factory()() as session:
+            result = await session.execute(
+                text("""
+                    UPDATE statement_processing_log
+                    SET extraction_provider = :provider,
+                        extraction_model = :model,
+                        extraction_cost = CAST(:cost AS numeric),
+                        reconciliation = CAST(:reconciliation AS jsonb),
+                        held_csv_path = NULL,
+                        status = CASE WHEN :held THEN 'held' ELSE status END,
+                        csv_cloud_path = CASE WHEN :held THEN NULL ELSE csv_cloud_path END,
+                        last_error = NULL,
+                        updated_at = now()
+                    WHERE normalized_filename = :normalized_filename
+                """),
+                {
+                    "normalized_filename": normalized_filename,
+                    "provider": provider,
+                    "model": model,
+                    "cost": None if cost is None else str(cost),
+                    "reconciliation": json.dumps(reconciliation),
+                    "held": held,
+                },
+            )
+            if result.rowcount != 1:
+                raise LookupError(f"No statement log for {normalized_filename}")
+            await session.commit()
+
+    @staticmethod
+    async def get_log(normalized_filename: str) -> Optional[dict]:
+        """One statement's whole row, or None. Raises if it cannot be read, so
+        that a held statement is never taken for one that is not."""
+        async with get_session_factory()() as session:
+            result = await session.execute(
+                text("SELECT * FROM statement_processing_log WHERE normalized_filename = :normalized_filename"),
+                {"normalized_filename": normalized_filename},
+            )
+            row = result.fetchone()
+            return dict(row._mapping) if row else None
+
+    @staticmethod
+    async def get_held_filenames() -> set[str]:
+        """Every held statement, in any month. Raises if they cannot be read."""
+        async with get_session_factory()() as session:
+            result = await session.execute(
+                text("SELECT normalized_filename FROM statement_processing_log WHERE status = 'held'")
+            )
+            return {row[0] for row in result.fetchall()}
+
+    @staticmethod
+    async def get_held_months(account_id: str) -> List[str]:
+        """The months ("YYYY-MM") of an account's held statements. Raises if they cannot be read."""
+        async with get_session_factory()() as session:
+            result = await session.execute(
+                text("""
+                    SELECT DISTINCT statement_month
+                    FROM statement_processing_log
+                    WHERE status = 'held'
+                      AND CAST(account_id AS text) = :account_id
+                      AND statement_month IS NOT NULL
+                """),
+                {"account_id": account_id},
+            )
+            return [row[0] for row in result.fetchall()]
 
     @staticmethod
     async def set_error(normalized_filename: str, error: str) -> bool:

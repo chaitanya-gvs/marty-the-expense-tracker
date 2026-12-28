@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pandas as pd
 import pytest
 
+from src.services.database_manager.operations import StatementLogOperations
 from src.services.orchestrator.data_standardizer_helper import (
     DataStandardizerHelper,
     _extract_search_pattern_from_csv_filename,
@@ -66,6 +67,11 @@ def _make_helper(
         log_extra=lambda: {},
     )
     return helper, db_inserted_keys
+
+
+@pytest.fixture(autouse=True)
+def nothing_held(monkeypatch):
+    monkeypatch.setattr(StatementLogOperations, "get_held_filenames", AsyncMock(return_value=set()))
 
 
 # ---------------------------------------------------------------------------

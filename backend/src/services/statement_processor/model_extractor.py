@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Iterator, Type
 
+import lxml.html
 import pandas as pd
 import pymupdf
 from pydantic import BaseModel
@@ -100,11 +101,8 @@ class ModelExtractor(StatementExtractor):
         raise failure
 
     def _parse_markdown_table(self, markdown: str) -> pd.DataFrame:
-        """
-        Keeps empty cells, which the shared parser drops: without them an amount
-        moves to a neighbouring column. Raises ValueError on a misshapen row,
-        since cutting it to size could lose its amount.
-        """
+        """Keeps empty cells, which the shared parser drops: without them an amount
+        moves to a neighbouring column."""
         rows: list[list[str]] = []
         for line in markdown.splitlines():
             line = line.strip()
@@ -112,7 +110,24 @@ class ModelExtractor(StatementExtractor):
                 continue
             if line.startswith("|"):
                 line = line[1:].removesuffix("|")
-            cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line)]
+            rows.append([c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line)])
+        return self._to_dataframe(rows)
+
+    def _parse_html_table(self, html: str) -> pd.DataFrame:
+        """Reads the cells itself: pandas pads a short row, which hides a missing cell."""
+        rows: list[list[str]] = []
+        for row in lxml.html.fromstring(html).iter("tr"):
+            cells = row.xpath("./td | ./th")
+            if any(cell.get(span, "1") != "1" for cell in cells for span in ("colspan", "rowspan")):
+                raise ValueError("The model returned a table with merged cells")
+            rows.append([" ".join(" ".join(cell.xpath(".//text()")).split()) for cell in cells])
+        return self._to_dataframe(rows)
+
+    @staticmethod
+    def _to_dataframe(lines: list[list[str]]) -> pd.DataFrame:
+        """Raises ValueError on a misshapen row, since cutting it to size could lose its amount."""
+        rows: list[list[str]] = []
+        for cells in lines:
             if not any(cells) or all(re.fullmatch(r":?-+:?", c) for c in cells):
                 continue
             if rows and cells == rows[0]:
