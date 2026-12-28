@@ -1,6 +1,6 @@
 # Step 2: model providers and statement reconciliation
 
-Status: draft, awaiting approval. Extends step 2 of
+Status: approved 2026-12-28; totals reading changed during planning (see Reconciliation). Extends step 2 of
 `2026-12-28-pluggable-extraction-and-onboarding-design.md`.
 
 ## Intent and why
@@ -98,8 +98,7 @@ Choose per task
 - A model that reads PDFs gets the filtered PDF. Otherwise it gets the page text.
   A scanned statement with no text needs a model that reads images; if it cannot,
   the statement is held with that reason.
-- The model returns the rows, using the existing per-bank column layouts, and the
-  statement's printed totals.
+- The model returns the rows only, using the existing per-bank column layouts.
 - Each extraction records the provider, model and, where known, the cost.
 
 ## Reconciliation
@@ -113,8 +112,10 @@ Applies to every extractor, LandingAI included.
 
 - Debits and credits are the sums of the extracted rows.
 - Tolerance is ₹1, since some card totals are rounded.
-- Each printed total the model returns must also be found in the PDF's text, so an
-  invented total cannot make a bad extraction pass.
+- **Printed totals are read from the PDF's text by code, never by a model**, so an
+  invented total cannot make a bad extraction pass, the check costs nothing and it
+  works the same for LandingAI. Changed while planning; it replaces totals
+  returned by the model. New banks (step 4) will need their own answer.
 - **Matches:** ingest as today.
 - **Does not match, or totals cannot be read:** hold the statement. No rows are
   saved, and it is not extracted again unless the user asks.
@@ -152,5 +153,5 @@ left out of rows, rounding) is fixed before the check can hold anything.
 
 - Tables for connections, task assignments and held statements.
 - The interface around LiteLLM, and how LandingAI sits behind it.
-- How the totals are described to the model for each bank.
+- How each bank's totals are located in the text.
 - Where the reconciliation check sits in the workflow.
