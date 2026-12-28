@@ -28,3 +28,6 @@ node_modules/
 # IDE / editor directories
 .cursor/
 .env
+
+# Generated knowledge graph
+graphify-out/
