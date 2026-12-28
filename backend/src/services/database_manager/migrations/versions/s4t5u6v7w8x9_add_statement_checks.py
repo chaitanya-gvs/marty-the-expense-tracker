@@ -18,6 +18,8 @@ depends_on = None
 
 TABLE = "statement_processing_log"
 CHECK = "chk_statement_status"
+# A database that init_db.py created from the previous version's models never had it.
+DROP_CHECK = f"ALTER TABLE {TABLE} DROP CONSTRAINT IF EXISTS {CHECK}"
 
 
 def upgrade() -> None:
@@ -26,7 +28,7 @@ def upgrade() -> None:
     op.add_column(TABLE, sa.Column("extraction_cost", sa.Numeric(), nullable=True))
     op.add_column(TABLE, sa.Column("reconciliation", JSONB(), nullable=True))
     op.add_column(TABLE, sa.Column("held_csv_path", sa.Text(), nullable=True))
-    op.drop_constraint(CHECK, TABLE, type_="check")
+    op.execute(DROP_CHECK)
     op.create_check_constraint(
         CHECK, TABLE,
         "status IN ('downloaded', 'pdf_unlocked', 'pdf_stored', 'held', 'csv_extracted', 'csv_stored', 'db_inserted')",
@@ -36,7 +38,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     # The older code has no held status: it extracts such a statement again.
     op.execute(f"UPDATE {TABLE} SET status = 'pdf_stored' WHERE status = 'held'")
-    op.drop_constraint(CHECK, TABLE, type_="check")
+    op.execute(DROP_CHECK)
     op.create_check_constraint(
         CHECK, TABLE,
         "status IN ('downloaded', 'pdf_unlocked', 'pdf_stored', 'csv_extracted', 'csv_stored', 'db_inserted')",
