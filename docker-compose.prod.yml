@@ -2,19 +2,24 @@
 # IMPORTANT: This is an OVERRIDE file, not a standalone compose file.
 # Always use with the base: docker compose -f docker-compose.yml -f docker-compose.prod.yml
 # The Makefile COMPOSE variable handles this automatically.
+#
+# Compose APPENDS override lists to the base ones, so `ports: []` removes nothing.
+# `!reset` drops a base list and `!override` replaces it (Compose >= 2.24.4).
 services:
   postgres:
     container_name: marty-postgres
     restart: unless-stopped
-    ports: []  # No host ports in production — postgres is internal-only
+    ports: !reset []  # No host ports in production — postgres is internal-only
 
   backend:
     container_name: marty-backend
     restart: unless-stopped
-    ports: []  # No host ports — only Caddy is externally reachable
+    ports: !reset []  # No host ports — only Caddy is externally reachable
     # In production: no source bind-mounts, use image as built.
-    # Only secrets and logs volumes are mounted.
-    volumes:
+    # Only secrets and logs volumes are mounted, so code and configs/.env
+    # changes need a rebuild (`make deploy`), not just a restart.
+    # This list REPLACES the base one: repeat any volume the base backend needs.
+    volumes: !override
       - ./backend/configs/secrets/gcs_service_account_key.json:/run/secrets/gcs_key:ro
       - ./backend/configs/secrets/client_secret.json:/app/configs/secrets/client_secret.json:ro
       # Secondary Gmail account client secret. If secondary account is unused,
@@ -71,7 +76,7 @@ services:
         NEXT_PUBLIC_APP_ENV: production
     environment:
       - JWT_SECRET_KEY=${JWT_SECRET_KEY}
-    ports: []  # No host ports — only Caddy is externally reachable
+    ports: !reset []  # No host ports — only Caddy is externally reachable
 
   caddy:
     image: caddy:2-alpine
@@ -91,10 +96,11 @@ services:
       - frontend
 
   pgbackups:
-    image: prodrigestivill/postgres-backup-local
+    # Tag matches the postgres major version. No `user:` override: the named
+    # volume is root-owned, so a non-root user cannot write backups into it.
+    image: prodrigestivill/postgres-backup-local:16
     container_name: marty-pgbackups
     restart: unless-stopped
-    user: postgres:postgres
     volumes:
       - pgbackups:/backups
     depends_on:
