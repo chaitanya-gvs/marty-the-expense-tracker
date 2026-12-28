@@ -41,7 +41,8 @@ function getSubTaskId(event: WorkflowEvent): string | null {
     e === "pdf_download_started" ||
     e === "pdf_downloaded" ||
     e === "pdf_download_failed" ||
-    e === "statement_duplicate_skipped"
+    e === "statement_duplicate_skipped" ||
+    e === "pdf_skipped_no_account"
   ) {
     return "download";
   }
@@ -105,6 +106,7 @@ function eventToStatus(event: WorkflowEvent): TaskStatus {
   }
   if (
     e === "extraction_skipped" ||
+    e === "pdf_skipped_no_account" ||
     e.endsWith("_skipped") ||
     (e === "email_search_complete" &&
       (event.data as { downloaded_count?: number }).downloaded_count === 0)
@@ -191,6 +193,7 @@ const EMAIL_INGESTION_EVENTS = new Set([
   "email_ingestion_account_started",
   "email_ingestion_account_complete",
   "email_ingestion_account_error",
+  "email_ingestion_account_skipped",
 ]);
 
 // ─── buildTaskTree ─────────────────────────────────────────────────────────────
@@ -352,7 +355,7 @@ export function buildTaskTree(events: WorkflowEvent[]): WorkflowTask[] {
     if (EMAIL_INGESTION_EVENTS.has(e)) {
       const task = ensureTask(EMAIL_INGESTION_TASK_ID, "Email Ingestion");
 
-      if (e === "email_ingestion_account_started" || e === "email_ingestion_account_complete" || e === "email_ingestion_account_error") {
+      if (e === "email_ingestion_account_started" || e === "email_ingestion_account_complete" || e === "email_ingestion_account_error" || e === "email_ingestion_account_skipped") {
         // Per-account subtask
         const accountName =
           event.account ??

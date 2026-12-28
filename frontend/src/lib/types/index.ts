@@ -454,3 +454,44 @@ export interface EmailIngestionRunResponse {
     errors: number;
   }>;
 }
+
+export type AccountType = "credit_card" | "savings" | "current";
+
+/** Mirrors the backend's AccountOut. The statement password is never returned. */
+export interface ManagedAccount {
+  id: string;
+  slug: string;
+  nickname: string | null;
+  bank_name: string;
+  account_type: AccountType;
+  account_number: string;
+  statement_sender: string;
+  alert_sender: string | null;
+  statement_match: string | null;
+  parser_key: string | null;
+  billing_cycle_start: number | null;
+  is_active: boolean;
+  has_password: boolean;
+  last_statement_date: string | null;
+}
+
+export interface AccountCreate {
+  nickname: string;
+  bank_name: string;
+  account_type: AccountType;
+  account_number: string;
+  statement_sender: string;
+  statement_password: string;
+  alert_sender?: string | null;
+  statement_match?: string | null;
+  parser_key?: string | null;
+  billing_cycle_start?: number | null;
+}
+
+/** Only the fields sent are changed; null clears an optional one. */
+export type AccountUpdate = Partial<AccountCreate> & { is_active?: boolean };
+
+export interface ParserKey {
+  key: string;
+  has_alert_parser: boolean;
+}
