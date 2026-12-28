@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+from collections import Counter
 from datetime import date, time, datetime
 from decimal import Decimal
 from typing import List, Optional, Dict, Any, Tuple
@@ -971,7 +972,7 @@ class TransactionOperations:
                 non_splitwise_to_insert = non_splitwise_transactions
                 if check_duplicates and non_splitwise_transactions:
                     non_splitwise_to_insert = await TransactionOperations._filter_duplicate_transactions(
-                        session, non_splitwise_transactions
+                        session, non_splitwise_transactions, default_source=transaction_source
                     )
 
                 # Combine all transactions to insert
@@ -1121,9 +1122,15 @@ class TransactionOperations:
     @staticmethod
     async def _filter_duplicate_transactions(
         session: AsyncSession,
-        transactions: List[Dict[str, Any]]
+        transactions: List[Dict[str, Any]],
+        default_source: str = "statement_extraction",
     ) -> List[Dict[str, Any]]:
-        """Filter out duplicate transactions based on composite key or Splitwise ID"""
+        """
+        Filter out duplicate transactions based on composite key or Splitwise ID.
+
+        Statement rows are compared by count: a statement can list two identical
+        purchases, so as many are kept as the batch has beyond those stored.
+        """
         try:
             # Get existing transactions for the date range
             if not transactions:
@@ -1203,6 +1210,7 @@ class TransactionOperations:
 
             # Query existing non-Splitwise transactions in the date range
             existing_keys = set()
+            stored_counts: Counter = Counter()
             if non_splitwise_transactions:
                 existing_query = text("""
                     SELECT transaction_date, amount, account, description, source_file, raw_data
@@ -1228,6 +1236,7 @@ class TransactionOperations:
                         row.raw_data
                     )
                     existing_keys.add(key)
+                    stored_counts[key] += 1
 
             # Filter out duplicates
             unique_transactions = []
@@ -1279,7 +1288,13 @@ class TransactionOperations:
                     transaction.get('raw_data', {})
                 )
 
-                if key not in existing_keys:
+                if (transaction.get("transaction_source") or default_source) == "statement_extraction":
+                    if stored_counts[key] > 0:
+                        stored_counts[key] -= 1
+                    else:
+                        unique_transactions.append(transaction)
+                        existing_keys.add(key)
+                elif key not in existing_keys:
                     unique_transactions.append(transaction)
                     existing_keys.add(key)  # Prevent duplicates within the batch
 

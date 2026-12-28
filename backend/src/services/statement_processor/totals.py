@@ -16,6 +16,7 @@ from typing import Literal, NamedTuple
 import fitz  # PyMuPDF
 
 from src.utils.logger import get_logger
+from src.utils.pdf_lock import uses_pdf
 
 logger = get_logger(__name__)
 
@@ -325,6 +326,7 @@ _SAVINGS: dict[str, Callable[[list[list[_Line]]], Totals | None]] = {
 }
 
 
+@uses_pdf
 def read_totals(pdf_path: str | Path, parser_key: str) -> Totals | None:
     """The totals printed on an unlocked statement, or None if they cannot be read for certain."""
     if parser_key not in _CARDS and parser_key not in _SAVINGS:

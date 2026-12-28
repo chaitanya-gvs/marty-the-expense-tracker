@@ -310,7 +310,7 @@ async def _process(tmp_path, monkeypatch, pdf, upload_result):
 
     monkeypatch.setattr(module.pending_csv, "PENDING_DIR", tmp_path / "pending")
     log = MagicMock(
-        get_log=AsyncMock(return_value=None), record_check=AsyncMock(),
+        get_log=AsyncMock(return_value={"status": "downloaded", "reconciliation": None}), record_check=AsyncMock(),
         check_already_extracted=AsyncMock(return_value=False), update_status=AsyncMock(), set_error=AsyncMock(),
     )
     totals = Totals("savings", Decimal("1000.00"), Decimal("900.00"), Decimal("100.00"), Decimal("0.00"))

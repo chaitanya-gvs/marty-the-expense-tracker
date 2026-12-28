@@ -14,12 +14,27 @@ from src.services.statement_processor.base_extractor import StatementExtractor
 from src.services.statement_processor.pdf_page_filter import PDFPageFilter
 from src.services.statement_processor.schemas import BANK_STATEMENT_MODELS
 from src.utils.logger import get_logger
+from src.utils.pdf_lock import uses_pdf
 
 logger = get_logger(__name__)
 
 IMAGE_DPI = 150
 # Page text without a single amount (none at all, or only a footer) is not a statement's text.
 _AMOUNT = re.compile(r"\d\.\d{2}\b")
+
+
+@uses_pdf
+def _page_text(pdf_path: Path) -> str:
+    with pymupdf.open(pdf_path) as document:
+        if document.needs_pass:
+            raise ValueError("The PDF is still locked with a password")
+        return "\n\n".join(page.get_text(sort=True) for page in document)
+
+
+@uses_pdf
+def _page_images(pdf_path: Path) -> list[bytes]:
+    with pymupdf.open(pdf_path) as document:
+        return [page.get_pixmap(dpi=IMAGE_DPI).tobytes("jpeg") for page in document]
 
 
 class ModelExtractor(StatementExtractor):
@@ -68,18 +83,14 @@ class ModelExtractor(StatementExtractor):
         "unsupported" is any request the provider rejected, so this is bounded
         by the kinds of input rather than by the reason.
         """
-        with pymupdf.open(pdf_path) as document:
-            if document.needs_pass:
-                raise ValueError("The PDF is still locked with a password")
-            text = "\n\n".join(page.get_text(sort=True) for page in document)
+        text = _page_text(pdf_path)
         has_text = bool(_AMOUNT.search(text))
 
         def inputs() -> Iterator[Dict[str, Any]]:
             yield {"pdf": pdf_path.read_bytes()}
             if has_text:
                 yield {"text": text}
-            with pymupdf.open(pdf_path) as document:
-                yield {"images": [page.get_pixmap(dpi=IMAGE_DPI).tobytes("jpeg") for page in document]}
+            yield {"images": _page_images(pdf_path)}
 
         failure: LLMError | None = None
         for attachment in inputs():

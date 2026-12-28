@@ -7,6 +7,7 @@ and the extractor are fakes, and every amount is made up.
 Run from backend/ with: poetry run pytest tests/test_statement_holding.py -v
 (needs the scratch Postgres, see conftest.scratch_db)
 """
+import asyncio
 import shutil
 import threading
 from datetime import date
@@ -18,7 +19,9 @@ import pytest
 from sqlalchemy import text
 
 from src.services.database_manager.connection import get_session_factory
-from src.services.database_manager.operations import StatementLogOperations
+from src.apis.routes import workflow_routes
+from src.apis.schemas.workflow import WorkflowRunRequest
+from src.services.database_manager.operations import StatementLogOperations, TransactionOperations
 from src.services.llm.settings_store import NoModelConfigured
 from src.services.orchestrator import statement_extractor_helper as helper_module
 from src.services.orchestrator import statement_workflow as workflow_module
@@ -80,10 +83,15 @@ class Extractor(StatementExtractor):
         self.error = None
         self.calls = 0
         self.thread = None
+        self.started = threading.Event()
+        self.proceed = threading.Event()  # clear it to keep the extraction waiting
+        self.proceed.set()
 
     def _extract(self, pdf_path, parser_key):
         self.calls += 1
         self.thread = threading.current_thread()
+        self.started.set()
+        self.proceed.wait(10)
         if self.error:
             return {"success": False, "error": self.error}
         return {"success": True, "table_data": self.table, "cost_usd": 0.0125}
@@ -258,7 +266,8 @@ async def test_rows_that_standardize_to_nothing_hold(setup, monkeypatch, case):
     await setup.run()
 
     row = await _row()
-    assert (row["status"], row["reconciliation"]["reason"]) == ("held", "mismatch")
+    # Told apart from rows that were read but do not add up.
+    assert (row["status"], row["reconciliation"]["reason"]) == ("held", "parse_failed")
     assert await _saved() == 0
 
 
@@ -267,7 +276,7 @@ async def test_held_is_not_extracted_again(setup):
     await setup.run()
     setup.extractor.table = GOOD
 
-    await setup.run()
+    assert (await setup.run())["total_statements_held"] == 1
     await setup.run(resume_from_standardization=True)
 
     assert setup.extractor.calls == 1
@@ -392,7 +401,7 @@ async def test_older_csv_in_extracted_data_is_not_ingested(setup, options, name)
 
 async def test_unreadable_holds_ingest_nothing(setup, monkeypatch):
     setup.storage.refuse = {"unlocked_statements"}
-    monkeypatch.setattr(StatementLogOperations, "get_held_filenames", AsyncMock(side_effect=OSError("db down")))
+    monkeypatch.setattr(StatementLogOperations, "get_checked_statements", AsyncMock(side_effect=OSError("db down")))
 
     await setup.run()
 
@@ -436,6 +445,322 @@ async def test_kept_csv_uploads_only_after_a_match(setup, tmp_path, held):
     await setup.run()
     assert setup.extractor.calls == (0 if held else 1)
     assert await _saved() == (0 if held else 2)
+
+
+OLD_ROWS = b"DATE,TRANSACTION DETAILS,AMOUNT (Rs.)\n10/11/2026,SHOP,25.00 Dr\n"
+OLD_NAME = STORED.replace(".csv", "_extracted.csv")
+
+
+async def _amounts():
+    async with get_session_factory()() as session:
+        rows = await session.execute(text("SELECT amount FROM transactions ORDER BY amount"))
+        return [float(row[0]) for row in rows]
+
+
+async def test_match_that_does_not_upload_leaves_the_old_csv_blocked(setup):
+    setup.extractor.table = BAD
+    await setup.run()
+    setup.storage.files[STORED] = OLD_ROWS
+    setup.storage.refuse = {"extracted_data"}
+    setup.extractor.table = GOOD
+
+    await setup.run(override=True)
+    row = await _row()
+    assert (row["status"], row["csv_cloud_path"]) == ("csv_extracted", None)
+    assert await _saved() == 0
+
+    setup.storage.refuse = set()
+    await setup.run()
+    assert setup.extractor.calls == 2
+    assert await _amounts() == [250.0, 500.0]
+    assert (await _row())["status"] == "db_inserted"
+
+
+async def test_lost_good_csv_is_not_replaced_by_the_old_one(setup, tmp_path):
+    """The scan of cloud storage must not take an old file for the checked one."""
+    setup.storage.files[STORED] = OLD_ROWS
+    await StatementLogOperations.upsert_log(
+        {"normalized_filename": KEY, "statement_month": MONTH, "status": "csv_extracted"}
+    )
+    await StatementLogOperations.record_check(
+        KEY, provider=None, model=None, cost=None, reconciliation={"reason": "matched"}, held=False
+    )
+
+    await setup.run()
+
+    assert setup.extractor.calls == 1 and await _amounts() == [250.0, 500.0]
+
+
+async def test_only_the_checked_file_is_ingested(setup):
+    setup.storage.files[OLD_NAME] = OLD_ROWS
+
+    await setup.run()
+
+    assert await _amounts() == [250.0, 500.0]
+
+
+async def test_new_check_clears_the_path_of_the_csv_before_it(setup):
+    await StatementLogOperations.upsert_log(
+        {"normalized_filename": KEY, "status": "csv_stored", "csv_cloud_path": STORED}
+    )
+    await StatementLogOperations.record_check(
+        KEY, provider=None, model=None, cost=None, reconciliation={"reason": "matched"}, held=False
+    )
+
+    assert (await _row())["csv_cloud_path"] is None
+
+
+@pytest.mark.parametrize("name", [STORED, OLD_NAME])
+@pytest.mark.parametrize("status,saved", [("csv_stored", 1), ("db_inserted", 0)])
+async def test_statement_from_before_the_check_behaves_as_before(setup, name, status, saved):
+    setup.storage.files[name] = OLD_ROWS
+    await StatementLogOperations.upsert_log(
+        {"normalized_filename": KEY, "statement_month": MONTH, "status": status}
+    )
+
+    await setup.run(resume_from_standardization=True)
+
+    assert await _saved() == saved
+    assert (await _row())["status"] == "db_inserted"
+
+
+async def test_what_accept_must_write(setup):
+    """``accepted`` in the check, the file's path, and a status past "held"."""
+    setup.extractor.table = BAD
+    await setup.run()
+    setup.storage.files[STORED] = setup.storage.files[HELD]
+    await StatementLogOperations.update_status(KEY, "csv_stored", csv_cloud_path=STORED)
+    await setup.run(resume_from_standardization=True)
+    assert await _saved() == 0
+
+    async with get_session_factory()() as session:
+        await session.execute(text(
+            "UPDATE statement_processing_log SET reconciliation = reconciliation || '{\"accepted\": true}'"
+        ))
+        await session.commit()
+    await setup.run(resume_from_standardization=True)
+
+    assert await _amounts() == [25.0, 500.0]
+
+
+# --- Two emails for one month ---
+
+
+@pytest.mark.parametrize("table,held", [(GOOD, 0), (BAD, 1)], ids=["finished", "held"])
+async def test_older_email_of_a_settled_month_is_not_extracted(setup, monkeypatch, table, held):
+    # Otherwise the finished sender is not searched. Another card of the sender can be unfinished.
+    monkeypatch.setattr(StatementLogOperations, "check_sender_fully_complete", AsyncMock(return_value=False))
+    setup.emails = ["Sat, 05 Dec 2026 10:00:00 +0530"]
+    setup.extractor.table = table
+    await setup.run()
+    saved = await _saved()
+    setup.emails.append(NOVEMBER)
+
+    result = await setup.run()
+
+    assert setup.extractor.calls == 1 and await _saved() == saved
+    assert result["total_statements_held"] == held and result["errors"] == []
+
+
+# --- The check cannot be written down ---
+
+
+@pytest.fixture
+def no_wait(monkeypatch):
+    monkeypatch.setattr(helper_module, "RECORD_RETRY_SECONDS", (0, 0))
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["full", "resume"])
+@pytest.mark.parametrize("table", [GOOD, BAD], ids=["matched", "mismatch"])
+async def test_unrecorded_check_is_recorded_by_the_next_run(setup, tmp_path, monkeypatch, no_wait, table, resume):
+    setup.extractor.table = table
+    setup.storage.files[STORED] = OLD_ROWS  # from before the check
+    await StatementLogOperations.upsert_log({"normalized_filename": KEY, "statement_month": MONTH})
+    with monkeypatch.context() as patched:
+        patched.setattr(StatementLogOperations, "record_check", AsyncMock(side_effect=OSError("db down")))
+        await setup.run(override=True)
+        await setup.run()  # still down
+
+    assert setup.extractor.calls == 1 and await _saved() == 0
+    assert setup.storage.files[STORED] == OLD_ROWS and HELD not in setup.storage.files
+    assert pending_csv.find() == pending_csv.find_held() == []
+
+    await setup.run(resume_from_standardization=resume)
+
+    row = await _row()
+    assert setup.extractor.calls == 1 and _kept(tmp_path) == []
+    assert (row["extraction_provider"], float(row["extraction_cost"])) == ("openai", 0.0125)
+    if table is GOOD:
+        assert (row["status"], row["csv_cloud_path"]) == ("db_inserted", STORED)
+        assert await _amounts() == [250.0, 500.0]
+    else:
+        assert (row["status"], row["held_csv_path"]) == ("held", HELD)
+        assert row["reconciliation"]["reason"] == "mismatch" and await _saved() == 0
+
+
+async def test_unrecorded_match_lifts_the_hold_once_recorded(setup, monkeypatch, no_wait):
+    setup.extractor.table = BAD
+    await setup.run()
+    setup.extractor.table = GOOD
+    with monkeypatch.context() as patched:
+        patched.setattr(StatementLogOperations, "record_check", AsyncMock(side_effect=OSError("db down")))
+        await setup.run(override=True)
+    assert (await _row())["status"] == "held" and await _saved() == 0
+
+    await setup.run(resume_from_standardization=True)
+
+    assert (await _row())["status"] == "db_inserted" and await _saved() == 2
+
+
+async def test_recording_is_tried_again(setup, monkeypatch, no_wait):
+    record = StatementLogOperations.record_check
+    calls = []
+
+    async def fail_once(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise OSError("db down")
+        await record(*args, **kwargs)
+
+    monkeypatch.setattr(StatementLogOperations, "record_check", fail_once)
+
+    await setup.run()
+
+    assert len(calls) == 2 and (await _row())["status"] == "db_inserted"
+
+
+async def test_nothing_is_extracted_without_a_log_row(setup, monkeypatch):
+    upsert = StatementLogOperations.upsert_log
+    monkeypatch.setattr(StatementLogOperations, "upsert_log", AsyncMock(return_value={"success": False}))
+    await setup.run()
+    assert setup.extractor.calls == 0
+
+    # The download step's attempt fails, the one before the extraction does not.
+    attempts = []
+
+    async def second_time(data):
+        attempts.append(data)
+        return {"success": False} if len(attempts) == 1 else await upsert(data)
+
+    monkeypatch.setattr(StatementLogOperations, "upsert_log", second_time)
+    await setup.run()
+    row = await _row()
+    assert (row["status"], row["statement_month"], str(row["account_id"])) == ("db_inserted", MONTH, setup.account_id)
+
+
+async def test_held_path_that_is_not_recorded_keeps_the_csv(setup, tmp_path, monkeypatch):
+    setup.extractor.table = BAD
+    update = StatementLogOperations.update_status
+
+    async def fail_held(key, status, **fields):
+        return False if status == "held" else await update(key, status, **fields)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(StatementLogOperations, "update_status", fail_held)
+        await setup.run()
+    assert (await _row())["held_csv_path"] is None and _kept(tmp_path) == [HELD]
+
+    await setup.run()
+    assert (await _row())["held_csv_path"] == HELD and _kept(tmp_path) == []
+
+
+async def test_stored_path_that_is_not_recorded_is_not_finished(setup, tmp_path, monkeypatch):
+    update = StatementLogOperations.update_status
+
+    async def fail_stored(key, status, **fields):
+        return False if "csv_cloud_path" in fields else await update(key, status, **fields)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(StatementLogOperations, "update_status", fail_stored)
+        await setup.run()
+    assert await _saved() == 0 and _kept(tmp_path) == [STORED]
+    assert await _scalar("SELECT last_statement_date FROM accounts") is None
+
+    await setup.run()
+    assert setup.extractor.calls == 1 and await _saved() == 2
+
+
+# --- Identical rows ---
+
+
+async def test_identical_purchases_are_all_saved_once(setup):
+    setup.extractor.table = _table("10/11/2026 | SHOP | 125.00 Dr", "10/11/2026 | SHOP | 125.00 Dr", PAYMENT)
+
+    await setup.run()
+    assert await _amounts() == [125.0, 125.0, 500.0]
+
+    await setup.run(override=True)  # reads every stored CSV again
+    assert await _amounts() == [125.0, 125.0, 500.0]
+
+
+def _transaction(**fields):
+    return {"transaction_date": "2026-11-10", "amount": 125.0, "account": "atlas", "description": "SHOP",
+            "transaction_type": "debit", "source_file": "a.csv"} | fields
+
+
+async def test_only_the_missing_copy_is_inserted(setup):
+    insert = TransactionOperations.bulk_insert_transactions
+    await insert([_transaction()])
+
+    assert (await insert([_transaction(), _transaction()]))["inserted_count"] == 1
+    assert (await insert([_transaction(), _transaction()]))["inserted_count"] == 0
+
+
+async def test_identical_rows_of_other_sources_are_still_duplicates(setup):
+    email = _transaction(transaction_source="email_ingestion")
+    splitwise = _transaction(account="Splitwise", source_file="splitwise.csv")
+
+    result = await TransactionOperations.bulk_insert_transactions([email, email, splitwise, splitwise])
+    assert result["inserted_count"] == 2
+    unique = await setup.workflow()._remove_duplicate_transactions([dict(splitwise), dict(splitwise)])
+    assert unique == [splitwise]
+
+
+async def test_same_file_in_two_folders_counts_once(setup):
+    """A statement from before the check could be stored under two months."""
+    rows = b"DATE,TRANSACTION DETAILS,AMOUNT (Rs.)\n" + b"10/11/2026,SHOP,25.00 Dr\n" * 2
+    for month in ("2026-10", MONTH):
+        setup.storage.files[f"{month}/extracted_data/{KEY}.csv"] = rows
+    await StatementLogOperations.upsert_log({"normalized_filename": KEY, "statement_month": MONTH})
+    await StatementLogOperations.upsert_log({"normalized_filename": "atlas_20261101", "statement_month": "2026-10"})
+
+    await setup.run(resume_from_standardization=True)
+
+    assert await _amounts() == [25.0, 25.0]
+
+
+# --- Cancelling ---
+
+
+async def test_cancelling_waits_for_the_extraction_and_records_it(setup, monkeypatch):
+    setup.extractor.table = BAD
+    setup.extractor.proceed.clear()
+    monkeypatch.setattr(workflow_routes, "StatementWorkflow", lambda **_: setup.workflow())
+    monkeypatch.setattr(workflow_routes, "_resolve_splitwise_dates", AsyncMock(return_value=(None, None)))
+    request = WorkflowRunRequest(
+        include_email_ingestion=False, include_splitwise=False, start_date="2026/11/01", end_date="2027/01/31"
+    )
+    job = workflow_routes._JobState("job", request.mode)
+    monkeypatch.setitem(workflow_routes._jobs, "job", job)
+    monkeypatch.setattr(workflow_routes, "_active_job_id", "job")
+    job.task = asyncio.create_task(workflow_routes._run_workflow_task("job", request))
+    try:
+        assert await asyncio.to_thread(setup.extractor.started.wait, 10)
+        for _ in range(2):  # the button can be pressed again
+            await workflow_routes.cancel_workflow("job")
+            await asyncio.sleep(0.05)
+        assert workflow_routes._get_active_job() is job  # so no other job can start
+    finally:
+        setup.extractor.proceed.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await job.task
+    assert workflow_routes._get_active_job() is None and job.status == "cancelled"
+    row = await _row()
+    assert (row["status"], row["held_csv_path"]) == ("held", HELD)
+
+    await setup.run()
+    assert setup.extractor.calls == 1
 
 
 # --- The log ---

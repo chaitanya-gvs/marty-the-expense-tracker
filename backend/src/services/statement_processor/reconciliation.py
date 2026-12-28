@@ -12,7 +12,8 @@ TOLERANCE = Decimal("1.00")
 @dataclass(frozen=True)
 class Reconciliation:
     ok: bool
-    reason: Literal["matched", "mismatch", "no_totals"]
+    # "parse_failed": none of the extracted rows could be used, so there was nothing to compare.
+    reason: Literal["matched", "mismatch", "no_totals", "parse_failed"]
     printed_change: Decimal | None  # closing - opening
     extracted_change: Decimal | None  # card: debits - credits; savings: credits - debits
     difference: Decimal | None  # printed - extracted
@@ -25,6 +26,17 @@ class Reconciliation:
         """For storage and events: amounts as strings, None where there is none."""
         amounts = {k: v for k, v in asdict(self).items() if k not in ("ok", "reason")}
         return {"reason": self.reason} | {k: None if v is None else f"{v:.2f}" for k, v in amounts.items()}
+
+
+def rows_may_be_saved(log: dict[str, Any] | None) -> bool:
+    """
+    Whether a statement's log row lets its rows into the database.
+
+    Only after a check that matched, or one the user accepted anyway, which adds
+    ``"accepted": true`` to the stored check. Every new check replaces the old one.
+    """
+    check = (log or {}).get("reconciliation") or {}
+    return bool(log) and log["status"] != "held" and (check.get("reason") == "matched" or check.get("accepted") is True)
 
 
 def _amount(row: dict[str, Any]) -> Decimal | None:

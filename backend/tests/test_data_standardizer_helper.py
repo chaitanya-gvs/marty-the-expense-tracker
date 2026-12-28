@@ -71,7 +71,7 @@ def _make_helper(
 
 @pytest.fixture(autouse=True)
 def nothing_held(monkeypatch):
-    monkeypatch.setattr(StatementLogOperations, "get_held_filenames", AsyncMock(return_value=set()))
+    monkeypatch.setattr(StatementLogOperations, "get_checked_statements", AsyncMock(return_value={}))
 
 
 # ---------------------------------------------------------------------------

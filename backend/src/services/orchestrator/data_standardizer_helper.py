@@ -8,6 +8,8 @@ from typing import Any, Callable, Dict, List, Set, Tuple
 import pandas as pd
 
 from src.services.database_manager.operations import StatementLogOperations
+from src.services.statement_processor import pending_csv
+from src.services.statement_processor.reconciliation import rows_may_be_saved
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -92,9 +94,11 @@ class DataStandardizerHelper:
                 months.append(splitwise_month)
             months.sort()  # keep chronological order (oldest first)
 
-            # Held statements are never saved, not even under override. If they
-            # cannot be read this raises, and nothing is standardized.
-            held_keys = await StatementLogOperations.get_held_filenames()
+            # Once a statement has been checked, only the file that passed may be
+            # saved, not even another one under override. If the checks cannot be
+            # read this raises, and nothing is standardized.
+            checked = await StatementLogOperations.get_checked_statements()
+            unrecorded = {path.stem for path in pending_csv.find_unrecorded()}
 
             cloud_csv_files: List[Dict[str, Any]] = []
             db_inserted_keys: set = set()
@@ -129,7 +133,7 @@ class DataStandardizerHelper:
                         continue
 
                     csv_stem = Path(cloud_file).stem
-                    csv_key = csv_stem
+                    csv_key = csv_stem.removesuffix("_extracted")  # an older naming
                     if db_inserted_keys and csv_key in db_inserted_keys:
                         logger.info(f"Skipping {csv_key} — already db_inserted", extra=self.log_extra())
                         self.emit(
@@ -139,12 +143,17 @@ class DataStandardizerHelper:
                         )
                         continue
 
-                    if csv_key.removesuffix("_extracted") in held_keys:
-                        logger.info(f"Skipping {csv_key} — held", extra=self.log_extra())
+                    log = checked.get(csv_key)
+                    if csv_key in unrecorded or log and not (
+                        rows_may_be_saved(log) and log["csv_cloud_path"] == cloud_file
+                    ):
+                        held = bool(log) and log["status"] == "held"
+                        why = "held for review" if held else "not the file that passed the statement's check"
+                        logger.info(f"Skipping {cloud_file} — {why}", extra=self.log_extra())
                         self.emit(
                             "standardization_file_skipped", "standardization",
-                            f"Skipping {Path(cloud_file).name} — held for review",
-                            data={"cloud_file": cloud_file, "reason": "held"},
+                            f"Skipping {Path(cloud_file).name} — {why}",
+                            data={"cloud_file": cloud_file, "reason": "held" if held else "not_checked"},
                         )
                         continue
 
@@ -192,6 +201,9 @@ class DataStandardizerHelper:
                         rows = standardized_df.to_dict("records")
                         valid_rows = [r for r in rows if not r.get("_skip_reason")]
                         flagged_rows = [r for r in rows if r.get("_skip_reason")]
+                        if "splitwise" not in cloud_file.lower():
+                            for row in valid_rows:
+                                row["_statement_file"] = cloud_file  # for remove_duplicate_transactions
 
                         all_valid_data.extend(valid_rows)
                         all_flagged_data.extend(flagged_rows)

@@ -15,11 +15,14 @@ from src.services.llm.settings_store import NoModelConfigured
 from src.services.statement_processor import pending_csv
 from src.services.statement_processor.base_extractor import StatementExtractor
 from src.services.statement_processor.empty_statement import is_empty_statement
-from src.services.statement_processor.reconciliation import Reconciliation, reconcile
+from src.services.statement_processor.reconciliation import Reconciliation, reconcile, rows_may_be_saved
 from src.services.statement_processor.totals import read_totals
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+# Waits before trying again to write a check to the log.
+RECORD_RETRY_SECONDS = (1, 5)
 
 
 class StatementExtractorHelper:
@@ -82,20 +85,31 @@ class StatementExtractorHelper:
             account_nickname = statement_data["account_nickname"]
 
             unlocked_path = None
+            log = await self._ensure_log(log_key, statement_data, job_id)
 
             if not override:
-                log = await StatementLogOperations.get_log(log_key)
-                if log and log["status"] == "held":
+                if pending_csv.find_unrecorded(log_key):
+                    await pending_csv.record_unrecorded(log_key)
+                    if pending_csv.find_unrecorded(log_key):
+                        self._emit_unrecorded(normalized_filename)
+                        return None
+                    # Its CSV now waits like any other that did not upload.
+                    for path in pending_csv.find_held(log_key):
+                        await pending_csv.upload(self.cloud_storage, path, job_id=job_id)
+                    log = await StatementLogOperations.get_log(log_key)
+
+                if log["status"] == "held":
                     logger.info(f"{normalized_filename} is held for review", extra=self.log_extra())
                     return {"held": True}
 
                 kept = pending_csv.find(log_key)
-                if kept and pending_csv.may_upload(log):
+                if kept and rows_may_be_saved(log):
                     return await self._upload_kept_csv(kept[-1], normalized_filename, account_nickname, job_id)
 
                 # Tier 1: CSV already extracted? Check DB first, fall back to GCS scan.
                 already_extracted = await StatementLogOperations.check_already_extracted(log_key)
-                if not already_extracted:
+                # Once checked, only the file the log names counts, not whatever the scan finds.
+                if not already_extracted and not log["reconciliation"]:
                     already_extracted = await self.check_statement_already_extracted(statement_data)
                 if already_extracted:
                     logger.info(
@@ -221,16 +235,11 @@ class StatementExtractorHelper:
             if extraction_result.get("success"):
                 if extraction_result.get("saved_path"):
                     check = await self._check(extraction_result["saved_path"], unlocked_path, account_slug, parser_key)
-                    await StatementLogOperations.record_check(
-                        log_key,
-                        provider=extraction_result.get("provider"),
-                        model=extraction_result.get("model"),
-                        cost=extraction_result.get("cost_usd"),
-                        reconciliation=check.as_json(),
-                        held=not check.ok,
-                    )
                     # Copies of an earlier extraction, which this one replaces.
                     pending_csv.discard(log_key)
+                    if not await self._record_check(check, extraction_result, log_key):
+                        self._emit_unrecorded(normalized_filename)
+                        return None
                     if not check.ok:
                         return await self._hold(
                             check, extraction_result, log_key, statement_data, unlocked_path, job_id
@@ -240,7 +249,10 @@ class StatementExtractorHelper:
                         extraction_result["saved_path"], extraction_result["csv_intended_cloud_path"],
                         account_slug, unlocked_path,
                     )
-                    if csv_cloud_path:
+                    # Only the file the log names may be saved, so an unnamed one is not stored.
+                    if csv_cloud_path and await StatementLogOperations.update_status(
+                        log_key, "csv_stored", csv_cloud_path=csv_cloud_path, job_id=job_id
+                    ):
                         extraction_result["csv_cloud_path"] = csv_cloud_path
 
                 logger.info(f"Extracted data from: {normalized_filename}", extra=self.log_extra())
@@ -262,23 +274,8 @@ class StatementExtractorHelper:
                 saved_path = extraction_result.get("saved_path")
                 if saved_path and not csv_cloud_path:
                     self._keep_csv(saved_path, extraction_result.get("csv_intended_cloud_path"), normalized_filename)
-
-                if csv_cloud_path or saved_path:
-                    try:
-                        csv_status = "csv_stored" if csv_cloud_path else "csv_extracted"
-                        await StatementLogOperations.update_status(
-                            log_key,
-                            csv_status,
-                            csv_cloud_path=csv_cloud_path,
-                            job_id=job_id,
-                        )
-                    except Exception:
-                        logger.warning(
-                            f"Failed to update log status to {csv_status} for {log_key}",
-                            exc_info=True,
-                            extra=self.log_extra(),
-                        )
-                else:
+                    await StatementLogOperations.update_status(log_key, "csv_extracted", job_id=job_id)
+                elif not saved_path:
                     logger.warning(
                         f"Extraction succeeded but no CSV was produced for {normalized_filename} — log status NOT advanced",
                         extra=self.log_extra(),
@@ -358,9 +355,65 @@ class StatementExtractorHelper:
 
         check = reconcile(rows, totals)
         # A CSV always has rows. None left is a failure, even if the statement says nothing moved.
-        if check.ok and all(row.get("_skip_reason") for row in rows):
-            check = replace(check, ok=False, reason="mismatch")
+        if all(row.get("_skip_reason") for row in rows):
+            check = replace(check, ok=False, reason="parse_failed")
         return check
+
+    async def _ensure_log(
+        self, log_key: str, statement_data: Dict[str, Any], job_id: Optional[str]
+    ) -> Dict[str, Any]:
+        """The statement's log row, added if the download step could not. Raises if there is none:
+        an extraction whose result cannot be recorded would be paid for again."""
+        log = await StatementLogOperations.get_log(log_key)
+        if log is None:
+            await StatementLogOperations.upsert_log({
+                "normalized_filename": log_key,
+                "job_id": job_id,
+                **{
+                    field: statement_data.get(field)
+                    for field in ("sender_email", "email_date", "statement_month", "account_id", "account_nickname")
+                },
+            })
+            log = await StatementLogOperations.get_log(log_key)
+        if log is None:
+            raise RuntimeError("The statement could not be added to the processing log")
+        return log
+
+    async def _record_check(
+        self, check: Reconciliation, extraction_result: Dict[str, Any], log_key: str
+    ) -> bool:
+        """Write the check to the log. If that keeps failing, keep it with the CSV for a later run."""
+        arguments = {
+            "provider": extraction_result.get("provider"),
+            "model": extraction_result.get("model"),
+            "cost": extraction_result.get("cost_usd"),
+            "reconciliation": check.as_json(),
+            "held": not check.ok,
+        }
+        for delay in (*RECORD_RETRY_SECONDS, None):
+            try:
+                await StatementLogOperations.record_check(log_key, **arguments)
+                return True
+            except Exception:
+                logger.warning(f"Failed to record the check of {log_key}", exc_info=True, extra=self.log_extra())
+                if delay is not None:
+                    await asyncio.sleep(delay)
+        cloud_path = extraction_result["csv_intended_cloud_path"]
+        if not check.ok:
+            cloud_path = self._held_path(cloud_path, log_key)
+        pending_csv.keep_unrecorded(extraction_result["saved_path"], log_key, cloud_path, arguments)
+        return False
+
+    def _emit_unrecorded(self, normalized_filename: str) -> None:
+        self.emit(
+            "check_not_recorded", "extraction",
+            f"Could not record the check of {normalized_filename}; the next run will try again without extracting it",
+            level="error", data={"filename": normalized_filename},
+        )
+
+    @staticmethod
+    def _held_path(csv_cloud_path: str, log_key: str) -> str:
+        return f"{Path(csv_cloud_path).parts[0]}/held/{log_key}.csv"
 
     async def _hold(
         self, check: Reconciliation, extraction_result: Dict[str, Any], log_key: str,
@@ -369,18 +422,18 @@ class StatementExtractorHelper:
         """Put a held statement's CSV aside for review. The log already says it is held."""
         filename = statement_data["normalized_filename"]
         saved_path = extraction_result["saved_path"]
-        month = Path(extraction_result["csv_intended_cloud_path"]).parts[0]
-        held_path = f"{month}/held/{log_key}.csv"
+        held_path = self._held_path(extraction_result["csv_intended_cloud_path"], log_key)
 
-        if self._upload_csv(saved_path, held_path, statement_data["account_slug"], source_pdf):
-            await StatementLogOperations.update_status(log_key, "held", held_csv_path=held_path, job_id=job_id)
-        else:
+        if not (
+            self._upload_csv(saved_path, held_path, statement_data["account_slug"], source_pdf)
+            and await StatementLogOperations.update_status(log_key, "held", held_csv_path=held_path, job_id=job_id)
+        ):
             self._keep_csv(saved_path, held_path, filename)
 
-        reason = (
-            "its printed totals could not be read" if check.reason == "no_totals"
-            else "its rows do not add up to the printed totals"
-        )
+        reason = {
+            "no_totals": "its printed totals could not be read",
+            "parse_failed": "none of its rows could be used",
+        }.get(check.reason, "its rows do not add up to the printed totals")
         logger.warning(f"Holding {filename}: {reason}", extra=self.log_extra())
         self.emit(
             "statement_held", "extraction",

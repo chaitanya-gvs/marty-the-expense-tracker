@@ -10,11 +10,13 @@ This orchestrator coordinates the complete statement processing workflow:
 6. Standardize and store in database
 """
 
+import asyncio
 import calendar
 import os
 import re
 import shutil
 import tempfile
+from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Any, Set, Tuple
@@ -214,6 +216,8 @@ class StatementWorkflow:
         # Accounts resolved for this run's statements, by id. Kept out of
         # statement_data so stored passwords never travel with it.
         self._statement_accounts: Dict[str, dict] = {}
+        # Held statements this run did not download again.
+        self._held_not_downloaded: Set[str] = set()
         
         # Create temp directory for processing
         self.temp_dir = Path(tempfile.mkdtemp(prefix="statement_processing_"))
@@ -545,6 +549,8 @@ class StatementWorkflow:
         )
         
         all_downloaded_statements = []
+        # Finished or held already. They only take part in choosing one statement per month.
+        settled: List[Dict[str, Any]] = []
         
         # Search in all email accounts
         for account_id, email_client in self.email_clients.items():
@@ -607,6 +613,12 @@ class StatementWorkflow:
                                     account["slug"], email_date
                                 )
                                 log_key = normalized_filename.replace("_locked.pdf", "")
+                                known = {
+                                    "account_id": resolved_id,
+                                    "email_date": email_date,
+                                    "normalized_filename": normalized_filename,
+                                    "settled": True,
+                                }
                                 if await StatementLogOperations.check_already_extracted(log_key):
                                     logger.info(
                                         f"Skipping download of {original_filename} — already processed ({log_key})",
@@ -617,6 +629,7 @@ class StatementWorkflow:
                                         f"Skipped {original_filename} — already processed",
                                         data={"filename": original_filename, "log_key": log_key},
                                     )
+                                    settled.append(known)
                                     continue
 
                                 # A held statement waits for the user. Without a stored PDF it is
@@ -631,6 +644,8 @@ class StatementWorkflow:
                                         f"Skipped {original_filename} — held for review",
                                         data={"filename": original_filename, "log_key": log_key},
                                     )
+                                    settled.append(known)
+                                    self._held_not_downloaded.add(log_key)
                                     continue
 
                                 self._emit(
@@ -666,6 +681,7 @@ class StatementWorkflow:
                                     "account_nickname": account.get("nickname"),
                                     "parser_key": account["parser_key"],
                                     "email_date": email_date,
+                                    "statement_month": statement_month,
                                     "email_subject": subject,
                                     "original_filename": original_filename,
                                     "normalized_filename": normalized_filename,
@@ -715,7 +731,10 @@ class StatementWorkflow:
         logger.info(f"Total statements downloaded for {sender_email}: {len(all_downloaded_statements)}", extra=self._log_extra())
 
         # Deduplicate: keep only the latest statement per (account, statement_month)
-        deduplicated = self._deduplicate_statements_by_account_month(all_downloaded_statements)
+        deduplicated = [
+            s for s in self._deduplicate_statements_by_account_month(settled + all_downloaded_statements)
+            if not s.get("settled")
+        ]
 
         self._emit(
             "email_search_complete", "email_search",
@@ -925,6 +944,7 @@ class StatementWorkflow:
 
         Those of held statements only join the held ones.
         """
+        await pending_csv.record_unrecorded()
         for path in pending_csv.find() + pending_csv.find_held():
             if await pending_csv.upload(self.cloud_storage, path, job_id=self.job_id):
                 self._emit(
@@ -934,10 +954,27 @@ class StatementWorkflow:
                 )
 
     async def _process_statement_extraction(self, statement_data: Dict[str, Any], override: bool = False) -> Optional[Dict[str, Any]]:
-        """Delegate to StatementExtractorHelper."""
-        return await self._extractor_helper.process(
-            statement_data, job_id=self.job_id, override=override
+        """
+        Delegate to StatementExtractorHelper.
+
+        If the job is cancelled, the statement under way is finished first. Its
+        extraction runs in a thread that cannot be stopped and is paid for, so
+        stopping before it is recorded would have the next job pay again.
+        """
+        task = asyncio.ensure_future(
+            self._extractor_helper.process(statement_data, job_id=self.job_id, override=override)
         )
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            while not task.done():
+                try:
+                    await asyncio.wait({task})
+                except asyncio.CancelledError:
+                    pass  # cancelled again
+            if not task.cancelled():
+                task.exception()  # marks it as seen
+            raise
     
     async def _upload_unlocked_statement_to_cloud(self, statement_data: Dict[str, Any], extraction_result: Dict[str, Any]) -> Optional[str]:
         """Upload only the unlocked statement to cloud storage"""
@@ -1117,6 +1154,7 @@ class StatementWorkflow:
         """
         self.job_id = job_id or datetime.now().isoformat()
         self.override = override
+        self._held_not_downloaded = set()
 
         if resume_from_standardization:
             logger.info("Resuming workflow from standardization step (skipping document extraction)", extra=self._log_extra())
@@ -1374,6 +1412,8 @@ class StatementWorkflow:
                                 error_msg = f"Error processing sender {sender_email}: {e}"
                                 logger.error(error_msg, exc_info=True, extra=self._log_extra())
                                 workflow_results["errors"].append(error_msg)
+
+                workflow_results["total_statements_held"] += len(self._held_not_downloaded)
 
             # Step 5: Splitwise sync
             if include_splitwise:
@@ -1811,9 +1851,15 @@ class StatementWorkflow:
         )
     
     async def _remove_duplicate_transactions(self, transactions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Remove duplicate transactions using composite key"""
+        """
+        Remove duplicate transactions using composite key.
+
+        A statement can list two identical purchases, so rows of the same
+        statement file are only duplicates of those in another file.
+        """
         try:
             seen_transactions = set()
+            in_file: Counter = Counter()
             unique_transactions = []
             
             for transaction in transactions:
@@ -1824,8 +1870,14 @@ class StatementWorkflow:
                     transaction.get('account', ''),
                     transaction.get('description', '').lower().strip(),
                     transaction.get('source_file', ''),
-                    str(transaction.get('raw_data', ''))
                 )
+                statement_file = transaction.pop("_statement_file", None)
+                if statement_file:
+                    # Without the raw data, as when comparing with stored rows.
+                    in_file[statement_file, composite_key] += 1
+                    composite_key += (in_file[statement_file, composite_key],)
+                else:
+                    composite_key += (str(transaction.get('raw_data', '')),)
                 
                 if composite_key not in seen_transactions:
                     seen_transactions.add(composite_key)

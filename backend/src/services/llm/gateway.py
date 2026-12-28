@@ -14,6 +14,8 @@ from typing import Literal
 import pymupdf
 from pydantic import BaseModel, ValidationError
 
+from src.utils.pdf_lock import uses_pdf
+
 # LiteLLM reads these while it is imported: no .env loading, no fetching of its
 # price list or other catalogs from the internet.
 os.environ["LITELLM_MODE"] = "PRODUCTION"
@@ -218,6 +220,7 @@ class _Probe(BaseModel):
     word: str
 
 
+@uses_pdf
 def _probe_document() -> tuple[bytes, bytes]:
     """A one-word page, as a PDF and as a PNG."""
     with pymupdf.open() as document:

@@ -13,6 +13,7 @@ from typing import Dict, Any, Optional
 import fitz
 
 from src.utils.logger import get_logger
+from src.utils.pdf_lock import uses_pdf
 
 logger = get_logger(__name__)
 
@@ -49,6 +50,7 @@ class PDFUnlocker:
             logger.error("Error unlocking PDF", exc_info=True)
             return {"success": False, "error": str(e)}
 
+    @uses_pdf
     def _unlock_pdf_with_password(self, pdf_path: Path, password: str) -> bool:
         """Authenticate and create an unlocked copy of the PDF."""
         try:

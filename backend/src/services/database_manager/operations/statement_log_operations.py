@@ -193,8 +193,9 @@ class StatementLogOperations:
     ) -> None:
         """Record an extraction and its check against the printed totals.
 
-        ``held`` sets the status whatever it was before, since an earlier CSV of
-        the statement must not be saved either. Otherwise the status is left for
+        Clears ``csv_cloud_path``: only the file that passed the last check may be
+        saved, and it is not stored yet. ``held`` also sets the status, whatever it
+        was before. Otherwise a hold is lifted, and any other status is left for
         update_status to advance. Raises if nothing was recorded: a hold that is
         not written down would not hold.
         """
@@ -207,8 +208,12 @@ class StatementLogOperations:
                         extraction_cost = CAST(:cost AS numeric),
                         reconciliation = CAST(:reconciliation AS jsonb),
                         held_csv_path = NULL,
-                        status = CASE WHEN :held THEN 'held' ELSE status END,
-                        csv_cloud_path = CASE WHEN :held THEN NULL ELSE csv_cloud_path END,
+                        status = CASE
+                            WHEN :held THEN 'held'
+                            WHEN status = 'held' THEN 'csv_extracted'
+                            ELSE status
+                        END,
+                        csv_cloud_path = NULL,
                         last_error = NULL,
                         updated_at = now()
                     WHERE normalized_filename = :normalized_filename
@@ -239,13 +244,18 @@ class StatementLogOperations:
             return dict(row._mapping) if row else None
 
     @staticmethod
-    async def get_held_filenames() -> set[str]:
-        """Every held statement, in any month. Raises if they cannot be read."""
+    async def get_checked_statements() -> dict[str, dict]:
+        """Every statement, in any month, that has been checked against its printed
+        totals: its status, check and CSV path by name. Raises if they cannot be read."""
         async with get_session_factory()() as session:
             result = await session.execute(
-                text("SELECT normalized_filename FROM statement_processing_log WHERE status = 'held'")
+                text("""
+                    SELECT normalized_filename, status, reconciliation, csv_cloud_path
+                    FROM statement_processing_log
+                    WHERE reconciliation IS NOT NULL OR status = 'held'
+                """)
             )
-            return {row[0] for row in result.fetchall()}
+            return {row.normalized_filename: dict(row._mapping) for row in result.fetchall()}
 
     @staticmethod
     async def get_held_months(account_id: str) -> List[str]:

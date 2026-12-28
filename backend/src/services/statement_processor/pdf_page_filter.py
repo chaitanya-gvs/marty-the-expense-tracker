@@ -26,6 +26,7 @@ sys.path.insert(0, str(backend_path))
 
 from src.services.statement_processor.schemas import PAGE_FILTER_CONFIGS, PageFilterConfig
 from src.utils.logger import get_logger
+from src.utils.pdf_lock import uses_pdf
 
 logger = get_logger(__name__)
 
@@ -106,6 +107,7 @@ class PDFPageFilter:
             matched_supporting=matched_supporting,
         )
 
+    @uses_pdf
     def _write_filtered_pdf(self, source_path: Path, kept_indices: List[int]) -> Path:
         """Write a new PDF containing only the pages at kept_indices."""
         filtered_path = source_path.with_name(f"{source_path.stem}_filtered.pdf")
@@ -124,6 +126,7 @@ class PDFPageFilter:
     # Public dry-run                                                       #
     # ------------------------------------------------------------------ #
 
+    @uses_pdf
     def analyze_pages(self, pdf_path: Path, schema_key: str) -> List[PageAnalysis]:
         """Dry-run: score every page and return analysis without writing any file."""
         config = PAGE_FILTER_CONFIGS.get(schema_key)
