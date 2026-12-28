@@ -158,6 +158,21 @@ def test_writes_nothing(capsys, caplog):
     assert SECRET not in out + caplog.text
 
 
+def test_accounts_without_a_statement_are_printed(capsys):
+    code, out, _ = _run(capsys, _statements("first"), FakeExtractor([0.1]))
+    assert code == 0
+    for slug in ("second", "third", "fourth"):
+        assert f"{slug} no statement" in out
+    assert "3 without a statement" in out
+
+
+@pytest.mark.parametrize("found", [("first",), ()], ids=["other-found", "none-found"])
+def test_named_bank_without_a_statement_is_not_success(capsys, found):
+    code, out, _ = _run(capsys, _statements(*found), FakeExtractor([0.1]), banks=["first", "second"])
+    assert code == 1
+    assert "second no statement" in out and "third" not in out
+
+
 def test_nothing_to_check(capsys):
     code, out, _ = _run(capsys, {}, FakeExtractor([]))
     assert code == 1 and "No statements found" in out

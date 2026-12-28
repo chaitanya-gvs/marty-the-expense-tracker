@@ -16,7 +16,9 @@ A call is not started if the amount spent plus the largest cost seen so far
 would pass --max-usd, so a call that costs more than any before it can still
 pass the cap. Once a call reports no cost, it stops at --max-calls calls.
 
-Exit status is 0 only if every chosen statement was tried and matched.
+Accounts without a statement in those months are listed. Exit status is 0 only if
+every statement found was tried and matched, and every account named with --banks
+had one.
 """
 import argparse
 import asyncio
@@ -86,8 +88,6 @@ async def _try_statement(storage, extractor, account: dict, cloud_path: str, wor
         # Only an error with a kind is known to hold nothing from the statement.
         kind = extraction.get("error_kind")
         return True, f"failed ({kind})" if kind else "failed", cost
-    if not extraction.get("saved_path"):
-        return True, "failed (no rows could be read from the reply)", cost
     check = await check_extraction(
         TransactionStandardizer(), extraction["saved_path"], str(pdf), account["slug"], account["parser_key"]
     )
@@ -111,10 +111,12 @@ async def run(
         print(f"Could not list the statements ({type(e).__name__}: {e})")
         return 1
     if banks:
-        statements = {
-            slug: found for slug, found in statements.items()
-            if slug in banks or found[2]["parser_key"] in banks
-        }
+        accounts = [a for a in accounts if a["slug"] in banks or a["parser_key"] in banks]
+    slugs = {a["slug"] for a in accounts}
+    statements = {slug: found for slug, found in statements.items() if slug in slugs}
+    missing = sorted(slugs - set(statements))
+    for slug in missing:
+        print(f"{slug} no statement in the last {months} month folders, not tested")
     if not statements:
         print(f"No statements found in the last {months} month folders.")
         return 1
@@ -160,8 +162,12 @@ async def run(
             tempfile.tempdir = previous_tempdir
 
     left = len(statements) - tried
-    print(f"\n{matched}/{tried} matched" + (f", {left} not tried" if left else ""))
-    return 0 if matched == len(statements) else 1
+    print(
+        f"\n{matched}/{tried} matched"
+        + (f", {left} not tried" if left else "")
+        + (f", {len(missing)} without a statement" if missing else "")
+    )
+    return 0 if matched == len(statements) and not (banks and missing) else 1
 
 
 async def _main(args: argparse.Namespace) -> int:
