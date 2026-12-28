@@ -28,7 +28,7 @@ from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
 from src.services.database_manager.operations import AccountOperations, StatementLogOperations
 from src.services.llm.settings_store import resolve
 from src.services.orchestrator.data_standardizer_helper import _extract_search_pattern_from_csv_filename
-from src.services.orchestrator.statement_workflow import StatementWorkflow
+from src.services.orchestrator.statement_workflow import RowsCannotBeSaved, StatementWorkflow
 from src.services.orchestrator.transaction_standardizer import TransactionStandardizer
 from src.services.statement_processor import pending_csv
 from src.services.statement_processor.base_extractor import StatementExtractor
@@ -41,6 +41,9 @@ Action = Literal["accept", "reextract"]
 
 # A statement whose rows could not be read has nothing to accept.
 ACCEPTABLE_REASONS = ("mismatch", "no_totals")
+
+NOTHING_SAVED = "Saving failed, so none of its rows were saved. The statement is still held."
+SAVED_LATER = "The rows are not saved yet. The next workflow run tries again."
 
 _in_progress: dict[str, Action] = {}
 _tasks: set[asyncio.Task] = set()  # the event loop itself keeps only weak references
@@ -77,9 +80,17 @@ async def find_key(statement_id: UUID) -> str:
     return log["normalized_filename"]
 
 
-async def list_held() -> list[dict[str, Any]]:
-    """Every held statement with its check and rows. ``rows`` is None if they cannot be read."""
-    logs = await StatementLogOperations.get_held()
+async def list_held(workflow_active: bool = False) -> list[dict[str, Any]]:
+    """
+    Every held statement with its check and rows. ``rows`` is None if they cannot be read.
+
+    Also those that are no longer held but not saved: leaving the list means
+    saved. A running workflow is about to save the ones without an error.
+    """
+    logs = [
+        log for log in await StatementLogOperations.get_held()
+        if log["status"] == "held" or log["last_error"] or not workflow_active
+    ]
     if not logs:
         return []
     try:
@@ -92,6 +103,7 @@ async def list_held() -> list[dict[str, Any]]:
 
 async def _describe(log: dict[str, Any], storage: Any) -> dict[str, Any]:
     key = log["normalized_filename"]
+    is_held = log["status"] == "held"
     check = log["reconciliation"] or {}
     try:
         rows = [_row_out(row) for row in await _read_rows(log, storage)]
@@ -103,6 +115,7 @@ async def _describe(log: dict[str, Any], storage: Any) -> dict[str, Any]:
     return {
         **check,
         "id": log["id"],
+        "held": is_held,
         "account": log["account_nickname"] or key,
         "month": log["statement_month"],
         "provider": log["extraction_provider"],
@@ -111,10 +124,10 @@ async def _describe(log: dict[str, Any], storage: Any) -> dict[str, Any]:
         "rows": rows,
         "saved_count": saved,
         "unsaved_count": unsaved,
-        "can_accept": saved > 0 and check.get("reason") in ACCEPTABLE_REASONS,
-        "can_reextract": _can_reextract(log),
+        "can_accept": is_held and saved > 0 and check.get("reason") in ACCEPTABLE_REASONS,
+        "can_reextract": is_held and _can_reextract(log),
         "in_progress": _in_progress.get(key),
-        "last_error": log["last_error"],
+        "last_error": log["last_error"] or (None if is_held else SAVED_LATER),
         "updated_at": log["updated_at"],
     }
 
@@ -154,8 +167,9 @@ async def _standardize(csv_file: Path, key: str) -> list[dict[str, Any]]:
 
 async def _read_rows(log: dict[str, Any], storage: Any) -> list[dict[str, Any]]:
     key = log["normalized_filename"]
-    if not log["held_csv_path"]:  # its upload failed
-        kept = pending_csv.find_held(key)
+    cloud_path = log["held_csv_path"] or log["csv_cloud_path"]
+    if not cloud_path:  # its upload failed
+        kept = pending_csv.find_held(key) or pending_csv.find(key)
         if not kept:
             raise FileNotFoundError(f"No CSV of held statement {key}")
         return await _standardize(kept[-1], key)
@@ -163,7 +177,7 @@ async def _read_rows(log: dict[str, Any], storage: Any) -> list[dict[str, Any]]:
         raise RuntimeError("Cloud storage is not available")
     with tempfile.TemporaryDirectory() as folder:
         csv_file = Path(folder) / f"{key}.csv"
-        await _download(storage, log["held_csv_path"], csv_file)
+        await _download(storage, cloud_path, csv_file)
         return await _standardize(csv_file, key)
 
 
@@ -240,21 +254,28 @@ async def _store_csv(log: dict[str, Any], workflow: StatementWorkflow) -> str:
     return stored_path
 
 
+async def _save(key: str, stored_path: str, workflow: StatementWorkflow) -> bool:
+    try:
+        return await workflow.save_stored_csv(stored_path)
+    except RowsCannotBeSaved:
+        raise
+    except Exception:
+        logger.error(f"Could not save statement {key}", exc_info=True)
+        return False
+
+
 async def _save_accepted(key: str, stored_path: str, workflow: StatementWorkflow) -> None:
     try:
-        saved = await workflow.save_stored_csv(stored_path)
-    except Exception:
-        logger.error(f"Could not save accepted statement {key}", exc_info=True)
-        saved = False
-    if saved:
-        return
-    message = "Not all rows could be saved. Accepting it again adds only the missing ones."
+        if await _save(key, stored_path, workflow):
+            return
+    except RowsCannotBeSaved:
+        pass
     try:
-        await StatementLogOperations.undo_accept(key, message)
+        await StatementLogOperations.hold_again(key, NOTHING_SAVED)
     except Exception:
         logger.error(f"Could not hold statement {key} again", exc_info=True)
-        raise HeldStatementError("The rows could not be saved. The next workflow run tries again.", 500) from None
-    raise HeldStatementError(f"{message} The statement is still held.", 500)
+        raise HeldStatementError(SAVED_LATER, 500) from None
+    raise HeldStatementError(NOTHING_SAVED, 500)
 
 
 async def start_reextract(key: str, provider: str | None = None, model: str | None = None) -> None:
@@ -306,9 +327,15 @@ async def _reextract(log: dict[str, Any], account: dict[str, Any], extractor: St
             if pending_csv.find_unrecorded(key):
                 error = "The new extraction could not be recorded. The next action or run records it."
         elif result.get("csv_cloud_path"):
-            if not await workflow.save_stored_csv(result["csv_cloud_path"]):
-                error = "The rows match, but not all could be saved. The next run tries again."
-        elif not result.get("held") and not result.get("saved_path"):
+            try:
+                if not await _save(key, result["csv_cloud_path"], workflow):
+                    error = SAVED_LATER
+            except RowsCannotBeSaved:
+                # Another run would fail too, so it needs the user again.
+                await StatementLogOperations.hold_again(key, NOTHING_SAVED)
+        elif result.get("saved_path"):
+            error = SAVED_LATER  # its CSV did not upload
+        elif not result.get("held"):
             error = "The extraction returned no rows"
     except Exception:
         logger.error(f"Could not extract held statement {key} again", exc_info=True)

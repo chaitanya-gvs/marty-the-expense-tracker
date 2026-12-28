@@ -261,12 +261,18 @@ class StatementLogOperations:
 
     @staticmethod
     async def get_held() -> List[dict]:
-        """The whole row of every held statement, latest month first. Raises if they cannot be read."""
+        """
+        The whole row of every held statement, and of every one that matched or
+        was accepted but is not saved yet, latest month first. Raises if they
+        cannot be read.
+        """
         async with get_session_factory()() as session:
             result = await session.execute(
                 text("""
                     SELECT * FROM statement_processing_log
                     WHERE status = 'held'
+                       OR status IN ('csv_extracted', 'csv_stored')
+                          AND (reconciliation->>'reason' = 'matched' OR reconciliation->>'accepted' = 'true')
                     ORDER BY statement_month DESC NULLS LAST, normalized_filename
                 """)
             )
@@ -310,13 +316,14 @@ class StatementLogOperations:
             return accepted
 
     @staticmethod
-    async def undo_accept(normalized_filename: str, error: str) -> None:
-        """Hold an accepted statement again because its rows could not be saved."""
+    async def hold_again(normalized_filename: str, error: str) -> None:
+        """Hold a statement that was accepted, or matched, because its rows could not be saved."""
         async with get_session_factory()() as session:
             await session.execute(
                 text("""
                     UPDATE statement_processing_log
                     SET status = 'held',
+                        held_csv_path = COALESCE(held_csv_path, csv_cloud_path),
                         csv_cloud_path = NULL,
                         reconciliation = reconciliation - 'accepted',
                         last_error = :error,

@@ -25,7 +25,7 @@ async def _claim(statement_id: UUID, action: held.Action) -> str:
 
 @router.get("", response_model=list[HeldStatementOut])
 async def list_held_statements():
-    return await held.list_held()
+    return await held.list_held(workflow_active=workflow_routes.is_active())
 
 
 @router.post("/{statement_id}/accept", status_code=204)

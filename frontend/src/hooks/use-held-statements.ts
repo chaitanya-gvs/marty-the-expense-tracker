@@ -33,8 +33,9 @@ export function useHeldStatements() {
     for (const [id, account] of extracting.current) {
       const statement = statements.find((s) => s.id === id);
       if (statement?.in_progress) continue;
+      // A statement leaves the list only once its rows are saved.
       if (!statement) {
-        toast.success(`${account}: the new extraction adds up, so it is no longer held`);
+        toast.success(`${account}: the new extraction adds up and its rows are saved`);
         invalidateSaved();
       } else if (statement.last_error) {
         toast.error(`${account}: ${statement.last_error}`);

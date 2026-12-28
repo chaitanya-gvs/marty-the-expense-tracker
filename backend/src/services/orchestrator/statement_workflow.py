@@ -152,6 +152,10 @@ def _build_completion_message(workflow_results: dict) -> str:
     return "Workflow complete — " + ", ".join(parts)
 
 
+class RowsCannotBeSaved(Exception):
+    """A statement has a row that cannot be inserted, so none of its rows were."""
+
+
 class StatementWorkflow:
     """Orchestrates the complete statement processing workflow"""
 
@@ -1872,12 +1876,16 @@ class StatementWorkflow:
         """
         Save one statement's stored CSV the way a full run does, and mark it db_inserted.
 
-        Returns False if there was nothing to save or any row failed. Rows that
-        did go in are not added twice when it is tried again.
+        All of its rows or none: a part would be saved again by a later
+        extraction that reads them differently. Raises RowsCannotBeSaved if a row
+        can never be inserted, before anything is matched or queued for review.
+        Returns False if saving failed otherwise.
         """
         rows, keys = await self._data_standardizer_helper.process(job_id=self.job_id, only=csv_cloud_path)
         if not keys:
             return False
+        if not TransactionOperations.can_insert_all([row for row in rows if not row.get("_skip_reason")]):
+            raise RowsCannotBeSaved
         return await self._save_transactions(rows, keys, {"errors": [], "validation_skipped_rows": []})
 
     async def _standardize_and_combine_all_data(self) -> Tuple[List[Dict[str, Any]], Set[str]]:

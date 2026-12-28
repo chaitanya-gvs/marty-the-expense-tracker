@@ -40,6 +40,7 @@ import type { ConnectionProvider, HeldRow, HeldStatement, ModelChoice } from "@/
 import { cn } from "@/lib/utils";
 
 const REASONS: Record<string, string> = {
+  matched: "The extracted rows add up, but they are not saved.",
   mismatch: "The extracted rows do not add up to the totals printed on the statement.",
   no_totals: "The printed totals could not be read, so the rows could not be checked.",
   parse_failed: "None of the extracted rows could be used. Extract the statement again.",
@@ -79,7 +80,7 @@ function acceptText(statement: HeldStatement) {
   const { account, month, saved_count, unsaved_count } = statement;
   const parts = [
     `Save ${rowCount(saved_count)} from ${account}, ${monthText(month)}, although they were not confirmed by the printed totals?`,
-    "Rows already saved from an email alert are not added twice.",
+    "Rows already saved from an email alert are not added twice. A row that matches several email alerts goes to the review queue instead.",
   ];
   if (unsaved_count > 0) {
     parts.push(
@@ -291,7 +292,9 @@ function HeldStatementCard({ statement }: { statement: HeldStatement }) {
           {statement.account}, {monthText(statement.month)}
         </h3>
         <p className="text-sm">
-          {REASONS[statement.reason ?? ""] ?? "This statement could not be checked."}
+          {statement.held || statement.reason === "matched"
+            ? (REASONS[statement.reason ?? ""] ?? "This statement could not be checked.")
+            : "You accepted this statement, but its rows are not saved yet."}
         </p>
         <p className="text-xs text-muted-foreground break-words">
           Extracted with {sourceText(statement)}
@@ -312,28 +315,30 @@ function HeldStatementCard({ statement }: { statement: HeldStatement }) {
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          disabled={busy || !statement.can_reextract}
-          onClick={() => setChoosing(true)}
-        >
-          {extracting ? "Extracting..." : "Extract again"}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy || !statement.can_accept}
-          onClick={() => setAccepting(true)}
-        >
-          {saving ? "Saving..." : "Accept anyway"}
-        </Button>
-        {!statement.can_reextract && (
-          <p className="text-xs text-muted-foreground">
-            The next workflow run stores the PDF. After that it can be extracted again.
-          </p>
-        )}
-      </div>
+      {statement.held && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            disabled={busy || !statement.can_reextract}
+            onClick={() => setChoosing(true)}
+          >
+            {extracting ? "Extracting..." : "Extract again"}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || !statement.can_accept}
+            onClick={() => setAccepting(true)}
+          >
+            {saving ? "Saving..." : "Accept anyway"}
+          </Button>
+          {!statement.can_reextract && (
+            <p className="text-xs text-muted-foreground">
+              The next workflow run stores the PDF. After that it can be extracted again.
+            </p>
+          )}
+        </div>
+      )}
 
       <ConfirmationDialog
         open={accepting}
@@ -382,7 +387,7 @@ export function HeldStatements() {
         <Badge variant="destructive">{statements.length}</Badge>
       </div>
       <p className="text-sm text-muted-foreground">
-        None of these rows are saved until a new extraction adds up or you accept them.
+        These rows are not saved. Extract a statement again, or accept it as it is.
       </p>
       {statements.map((statement) => (
         <HeldStatementCard key={statement.id} statement={statement} />

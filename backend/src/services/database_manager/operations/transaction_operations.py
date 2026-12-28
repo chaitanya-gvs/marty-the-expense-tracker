@@ -848,6 +848,18 @@ class TransactionOperations:
                 raise
 
     @staticmethod
+    def can_insert_all(transactions: List[Dict[str, Any]]) -> bool:
+        """Whether every row could be prepared for insert. ``bulk_insert_transactions`` drops those that
+        cannot be and inserts the rest."""
+        for transaction in transactions:
+            try:
+                TransactionOperations._prepare_transaction_for_insert(transaction)
+            except Exception:
+                logger.error("A transaction cannot be inserted", exc_info=True)
+                return False
+        return True
+
+    @staticmethod
     async def bulk_insert_transactions(
         transactions: List[Dict[str, Any]],
         check_duplicates: bool = True,

@@ -87,7 +87,7 @@ async def test_list_shows_totals_difference_and_rows(api, held_id):
 
     assert item.pop("updated_at")
     assert item == {
-        "id": str(held_id), "account": "atlas", "month": "2026-11", "reason": "mismatch",
+        "id": str(held_id), "held": True, "account": "atlas", "month": "2026-11", "reason": "mismatch",
         "printed_debits": "250.00", "extracted_debits": "25.00",
         "printed_credits": "500.00", "extracted_credits": "500.00",
         "printed_change": "-250.00", "extracted_change": "-475.00", "difference": "225.00",
@@ -206,15 +206,45 @@ def _fail_one_row(monkeypatch):
     )
 
 
-async def test_accept_with_a_failed_row_stays_held_and_adds_only_it_next_time(api, held_id, monkeypatch):
+async def test_accept_with_a_failed_row_saves_nothing(api, held_id, monkeypatch):
     repair = _fail_one_row(monkeypatch)
-    await _post(api, held_id, "accept", 500)
-    assert (await _row())["status"] == "held"
+
+    assert "none of its rows were saved" in await _post(api, held_id, "accept", 500)
+
+    assert (await _row())["status"] == "held" and await _saved() == 0
 
     repair()
     await _post(api, held_id, "accept", 204)
-
     assert await _amounts() == [25.0, 500.0]
+
+
+async def test_failed_accept_leaves_nothing_for_a_matching_extraction_to_repeat(
+    api, setup, held_id, monkeypatch  # noqa: F811
+):
+    setup.extractor.table = _table("10/11/2026 | SHOP | 250.00 Dr", "20/11/2026 | PAYMENT RECEIVED | 500.00 Cr")
+    repair = _fail_one_row(monkeypatch)
+    await _post(api, held_id, "accept", 500)
+    repair()
+
+    await _post(api, held_id, "reextract", 202)
+    await _finish()
+
+    assert await _amounts() == [250.0, 500.0]
+    assert (await _row())["status"] == "db_inserted"
+
+
+async def test_failed_accept_touches_no_email_match_or_review(api, held_id, monkeypatch):
+    alert = {
+        "transaction_date": "2026-11-20", "amount": 500.0, "account": "atlas", "description": "alert",
+        "transaction_type": "credit", "transaction_source": "email_ingestion",
+    }
+    await TransactionOperations.bulk_insert_transactions([alert, alert | {"description": "alert 2"}])
+    _fail_one_row(monkeypatch)
+    before = await _saved()  # counts the review queue too
+
+    await _post(api, held_id, "accept", 500)
+
+    assert await _saved() == before
 
 
 async def test_workflow_does_not_finish_a_statement_with_a_failed_row(setup, monkeypatch):  # noqa: F811
@@ -327,6 +357,86 @@ async def test_reextract_that_matches_is_stored(api, setup, held_id):  # noqa: F
     assert (row["status"], row["csv_cloud_path"], row["held_csv_path"]) == ("db_inserted", STORED, None)
     assert row["reconciliation"]["reason"] == "matched" and "accepted" not in row["reconciliation"]
     assert setup.extractor.thread is not threading.main_thread()
+    assert await _list(api) == []
+
+
+async def test_matching_reextract_with_a_failed_row_stays_held(api, setup, held_id, monkeypatch):  # noqa: F811
+    setup.extractor.table = GOOD
+    repair = _fail_one_row(monkeypatch)
+    await _post(api, held_id, "reextract", 202)
+    await _finish()
+
+    assert await _saved() == 0
+    (item,) = await _list(api)
+    assert (item["held"], item["reason"], item["can_accept"], item["can_reextract"]) == (True, "matched", False, True)
+    assert "none of its rows were saved" in item["last_error"] and len(item["rows"]) == 2
+    await setup.run()
+    assert await _saved() == 0
+
+    repair()
+    await _post(api, held_id, "reextract", 202)
+    await _finish()
+    assert await _amounts() == [250.0, 500.0] and await _list(api) == []
+
+
+@pytest.mark.parametrize("failure", ["insert", "insert-raises", "upload"])
+async def test_matching_reextract_that_is_not_saved_stays_listed(
+    api, setup, held_id, monkeypatch, failure  # noqa: F811
+):
+    setup.extractor.table = GOOD
+    insert = TransactionOperations.bulk_insert_transactions
+    if failure == "upload":
+        setup.storage.refuse = {"extracted_data"}
+    else:
+        monkeypatch.setattr(TransactionOperations, "bulk_insert_transactions", AsyncMock(
+            return_value={"success": False, "errors": ["x"]},
+            side_effect=OSError if failure == "insert-raises" else None,
+        ))
+    await _post(api, held_id, "reextract", 202)
+    await _finish()
+
+    (item,) = await _list(api)
+    assert item["id"] == str(held_id) and item["reason"] == "matched"
+    assert (item["held"], item["can_accept"], item["can_reextract"], item["in_progress"]) == (False, False, False, None)
+    assert "next workflow run" in item["last_error"] and len(item["rows"]) == 2
+    for action in ("accept", "reextract"):
+        await _post(api, held_id, action, 409)
+
+    setup.storage.refuse = set()
+    monkeypatch.setattr(TransactionOperations, "bulk_insert_transactions", insert)
+    await setup.run()
+    assert await _list(api) == []
+    assert await _amounts() == [250.0, 500.0]
+
+
+async def test_matching_reextract_is_listed_until_its_rows_are_saved(api, setup, held_id, monkeypatch):  # noqa: F811
+    """If it left the list before that, the page would report success too early."""
+    setup.extractor.table = GOOD
+    saving, proceed = asyncio.Event(), asyncio.Event()
+    insert = TransactionOperations.bulk_insert_transactions
+
+    async def slow(*args, **options):
+        saving.set()
+        await proceed.wait()
+        return await insert(*args, **options)
+
+    monkeypatch.setattr(TransactionOperations, "bulk_insert_transactions", slow)
+    await _post(api, held_id, "reextract", 202)
+    try:
+        await asyncio.wait_for(saving.wait(), 10)
+        (item,) = await _list(api)
+        assert item["in_progress"] == "reextract"
+    finally:
+        proceed.set()
+
+    await _finish()
+    assert await _list(api) == []
+
+
+async def test_statements_a_workflow_is_about_to_save_are_not_listed(api, setup, held_id, monkeypatch):  # noqa: F811
+    await StatementLogOperations.accept_held(KEY, STORED)
+    assert [item["held"] for item in await _list(api)] == [False]
+    monkeypatch.setattr(workflow_routes, "_active_job_id", "job")
     assert await _list(api) == []
 
 

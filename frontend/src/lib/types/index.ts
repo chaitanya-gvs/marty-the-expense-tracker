@@ -576,6 +576,8 @@ export interface HeldRow {
 /** A statement held because its rows do not add up. Amounts are decimal strings, null when unknown. */
 export interface HeldStatement {
   id: string;
+  /** False: it adds up or was accepted, but its rows are not saved yet. */
+  held: boolean;
   account: string;
   month: string | null;
   reason: "matched" | "mismatch" | "no_totals" | "parse_failed" | null;

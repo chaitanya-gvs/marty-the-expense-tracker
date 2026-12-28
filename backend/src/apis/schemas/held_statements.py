@@ -22,6 +22,7 @@ class HeldRowOut(BaseModel):
 
 class HeldStatementOut(BaseModel):
     id: UUID
+    held: bool  # False: it matched or was accepted, but its rows are not saved yet
     account: str
     month: Optional[str]
     reason: Optional[Literal["matched", "mismatch", "no_totals", "parse_failed"]] = None
