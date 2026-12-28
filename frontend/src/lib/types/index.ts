@@ -495,3 +495,21 @@ export interface ParserKey {
   key: string;
   has_alert_parser: boolean;
 }
+
+export type GmailSlot = "primary" | "secondary";
+
+/** Mirrors the backend's GmailConnectionOut. No token is ever returned. */
+export interface GmailConnection {
+  slot: GmailSlot;
+  connected: boolean;
+  email: string | null;
+  source: "app" | "env" | null;
+  status: "connected" | "needs_reconnect" | null;
+  error: string | null;
+}
+
+export interface GmailStatus {
+  client_configured: boolean;
+  redirect_uri: string;
+  connections: GmailConnection[];
+}

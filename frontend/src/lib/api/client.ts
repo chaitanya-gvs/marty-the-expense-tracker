@@ -1,4 +1,4 @@
-import { ApiResponse, Transaction, Budget, BudgetOverride, BudgetSummary, BudgetsSummaryResponse, Category, Tag, TransactionFilters, TransactionSort, PaginationParams, TransferSuggestion, RefundSuggestion, SplitBreakdown, EmailMetadata, EmailDetails, EmailSearchFilters, ExpenseAnalytics, ExpenseAnalyticsFilters, SplitwiseFriend, SplitwiseFriendExpense, SettlementSummary, SettlementDetail, ReviewQueueResponse, EmailIngestionRunResponse, ManagedAccount, AccountCreate, AccountUpdate, ParserKey } from "@/lib/types";
+import { ApiResponse, Transaction, Budget, BudgetOverride, BudgetSummary, BudgetsSummaryResponse, Category, Tag, TransactionFilters, TransactionSort, PaginationParams, TransferSuggestion, RefundSuggestion, SplitBreakdown, EmailMetadata, EmailDetails, EmailSearchFilters, ExpenseAnalytics, ExpenseAnalyticsFilters, SplitwiseFriend, SplitwiseFriendExpense, SettlementSummary, SettlementDetail, ReviewQueueResponse, EmailIngestionRunResponse, ManagedAccount, AccountCreate, AccountUpdate, ParserKey, GmailSlot, GmailStatus } from "@/lib/types";
 import type {
   WorkflowRunRequest,
   WorkflowRunResponse,
@@ -86,35 +86,66 @@ class ApiClient {
     return response.json();
   }
 
-  // Accounts (these routes return the data itself, not an ApiResponse envelope)
-  private accountRequest<T>(endpoint: string, options?: RequestInit): Promise<T> {
+  /** For routes that return the data itself, not an ApiResponse envelope. */
+  private rawRequest<T>(endpoint: string, options?: RequestInit): Promise<T> {
     return this.request<T>(endpoint, options) as unknown as Promise<T>;
   }
 
+  // Gmail
+  async getGmailStatus(): Promise<GmailStatus> {
+    return this.rawRequest("/gmail/status");
+  }
+
+  async saveGmailClient(client_id: string, client_secret: string): Promise<void> {
+    await this.rawRequest("/gmail/client", {
+      method: "PUT",
+      body: JSON.stringify({ client_id, client_secret }),
+    });
+  }
+
+  async connectGmail(slot: GmailSlot): Promise<{ auth_url: string }> {
+    return this.rawRequest("/gmail/connect", {
+      method: "POST",
+      body: JSON.stringify({ slot }),
+    });
+  }
+
+  async exchangeGmailRedirect(redirect_url: string): Promise<{ email: string }> {
+    return this.rawRequest("/gmail/exchange", {
+      method: "POST",
+      body: JSON.stringify({ redirect_url }),
+    });
+  }
+
+  async disconnectGmail(slot: GmailSlot): Promise<void> {
+    await this.rawRequest(`/gmail/connections/${slot}`, { method: "DELETE" });
+  }
+
+  // Accounts
   async getManagedAccounts(includeInactive = false): Promise<ManagedAccount[]> {
-    return this.accountRequest(`/accounts?include_inactive=${includeInactive}`);
+    return this.rawRequest(`/accounts?include_inactive=${includeInactive}`);
   }
 
   async getParserKeys(): Promise<ParserKey[]> {
-    return this.accountRequest("/accounts/parser-keys");
+    return this.rawRequest("/accounts/parser-keys");
   }
 
   async createAccount(account: AccountCreate): Promise<ManagedAccount> {
-    return this.accountRequest("/accounts", {
+    return this.rawRequest("/accounts", {
       method: "POST",
       body: JSON.stringify(account),
     });
   }
 
   async updateAccount(id: string, changes: AccountUpdate): Promise<ManagedAccount> {
-    return this.accountRequest(`/accounts/${id}`, {
+    return this.rawRequest(`/accounts/${id}`, {
       method: "PATCH",
       body: JSON.stringify(changes),
     });
   }
 
   async deactivateAccount(id: string): Promise<void> {
-    await this.accountRequest(`/accounts/${id}`, { method: "DELETE" });
+    await this.rawRequest(`/accounts/${id}`, { method: "DELETE" });
   }
 
   // Transactions

@@ -43,6 +43,10 @@ services:
       - DB_NAME=${POSTGRES_DB:-expense_db}
       - DB_USER=${POSTGRES_USER:-chaitanya}
       - DB_PASSWORD=${POSTGRES_PASSWORD:-}
+      # No "=": passed only when set, so an unset one never overrides
+      # configs/ or the default with an empty string.
+      - GMAIL_REDIRECT_URI
+      - MARTY_SECRET_KEY
     depends_on:
       postgres:
         condition: service_healthy

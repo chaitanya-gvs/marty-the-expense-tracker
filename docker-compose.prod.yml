@@ -56,6 +56,9 @@ services:
       - AUTH_PASSWORD_HASH=${AUTH_PASSWORD_HASH}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY}
       - FRONTEND_URL=${FRONTEND_URL}
+      # No "=": passed only when set, never as an empty string.
+      - GMAIL_REDIRECT_URI
+      - MARTY_SECRET_KEY
 
   frontend:
     container_name: marty-frontend
