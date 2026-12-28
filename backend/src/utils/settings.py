@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ENV_PATH = Path(__file__).resolve().parents[2] / "configs/.env"
 SECRETS_ENV_PATH = Path(__file__).resolve().parents[2] / "configs/secrets/.env"
+DEFAULT_DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 
 
 class Settings(BaseSettings):
@@ -24,6 +25,11 @@ class Settings(BaseSettings):
     APP_NAME: str = "expense-tracker"
     LOG_LEVEL: str = "INFO"
 
+    # Encryption of stored credentials. MARTY_SECRET_KEY (a Fernet key) wins
+    # over the key file at DATA_DIR/master.key.
+    DATA_DIR: str = str(DEFAULT_DATA_DIR)
+    MARTY_SECRET_KEY: str | None = None
+
     # OpenAI
     OPENAI_API_KEY: str | None = None
 
@@ -33,6 +39,9 @@ class Settings(BaseSettings):
     DB_NAME: str = "expense_tracker"
     DB_USER: str = "chaitanya"
     DB_PASSWORD: str = ""
+
+    # Where Google sends the browser back when Gmail is connected from the app.
+    GMAIL_REDIRECT_URI: str = "http://localhost:8000/api/gmail/callback"
 
     # Gmail API - Primary Account
     GOOGLE_CLIENT_ID: str | None = None

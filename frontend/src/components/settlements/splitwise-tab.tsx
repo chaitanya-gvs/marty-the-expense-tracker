@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { RefreshCw, TrendingUp, TrendingDown, Users, Minus, ChevronDown } from 'lucide-react';
 import { useSplitwiseFriends, useSplitwiseFriendExpenses } from '@/hooks/use-settlements';
-import { apiClient } from '@/lib/api/client';
+import { ApiError, apiClient } from '@/lib/api/client';
 import { formatCurrency } from '@/lib/format-utils';
 import { SplitwiseFriend } from '@/lib/types';
 import { toast } from 'sonner';
@@ -204,7 +204,7 @@ export function SplitwiseTab() {
     } catch (err: unknown) {
       setSyncing(false);
       const message = err instanceof Error ? err.message : String(err);
-      if (message.includes('409') || message.includes('already in progress')) {
+      if ((err instanceof ApiError && err.status === 409) || message.includes('already in progress')) {
         toast.error('Sync already in progress');
       } else {
         toast.error('Failed to start sync');

@@ -63,6 +63,14 @@ class AlertIngestionService:
 
         for account in alert_accounts:
             nickname = account.get("nickname", account["alert_sender"])
+            if not parser_registry.get_parser(account.get("parser_key")):
+                message = f"{nickname}: no alert parser yet — skipped"
+                logger.info(message)
+                self._emit(
+                    "email_ingestion_account_skipped", message,
+                    account=nickname, data={"account": nickname},
+                )
+                continue
             self._emit(
                 "email_ingestion_account_started",
                 f"Fetching alert emails for {nickname}",
@@ -111,20 +119,12 @@ class AlertIngestionService:
         # Gmail query so historical and new emails are both fetched.
         alert_sender_raw = account["alert_sender"]
         alert_senders = [s.strip() for s in alert_sender_raw.split(",") if s.strip()]
-        alert_sender = alert_senders[0]  # primary sender used for logging/parser lookup
+        alert_sender = alert_senders[0]  # primary sender used for logging
         nickname = account.get("nickname", alert_sender)
 
-        # Prefer the nickname-specific parser so that accounts sharing the same
-        # alert_sender (e.g. Axis Atlas CC and Axis Bank Savings both use
-        # alerts@axis.bank.in) don't accidentally parse each other's emails.
-        specific = parser_registry.get_parser_for_account(nickname)
-        parsers = [specific] if specific else parser_registry.get_parsers(alert_sender)
-
-        if not parsers:
-            logger.warning(
-                "No parser found for sender %s (account: %s)", alert_sender, nickname
-            )
-            return {"processed": 0, "inserted": 0, "skipped": 0, "errors": 1}
+        # One parser per account: accounts sharing an alert_sender must not
+        # parse each other's emails.
+        parser = parser_registry.get_parser(account["parser_key"])
 
         # Determine watermark
         watermark: Optional[datetime] = since_date
@@ -167,11 +167,7 @@ class AlertIngestionService:
             processed += 1
             try:
                 content = email_client.get_email_content(msg_id)
-                parsed = None
-                for p in parsers:
-                    parsed = p.parse(content)
-                    if parsed:
-                        break
+                parsed = parser.parse(content)
                 if not parsed:
                     skipped += 1
                     continue

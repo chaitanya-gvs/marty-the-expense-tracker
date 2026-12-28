@@ -4,6 +4,7 @@ Comprehensive script to regenerate Gmail OAuth tokens for both primary and secon
 This script guides you through the OAuth flow for each account and automatically updates your .env file.
 """
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -12,6 +13,7 @@ backend_path = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(backend_path))
 
 from src.services.email_ingestion.auth import EmailAuthHandler
+from src.services.email_ingestion.credential_store import credential_store  # noqa: E402
 from src.utils.settings import get_settings
 from src.utils.logger import get_logger
 
@@ -81,7 +83,6 @@ def regenerate_account(account_id: str, account_email: str):
         token_info = handler.exchange_code_for_tokens(authorization_code)
         
         logger.info("✅ Successfully obtained tokens!")
-        logger.info(f"   Refresh Token: {token_info.get('refresh_token', 'N/A')[:30]}...")
         
         # Save tokens to .env file
         logger.info("💾 Saving tokens to environment file...")
@@ -101,6 +102,12 @@ def main():
     
     logger.info("This script will help you regenerate Gmail OAuth tokens for both accounts.")
     logger.info("You'll complete the OAuth flow for each account separately.")
+    
+    # Only needed when the OAuth client was saved in the app rather than .env.
+    try:
+        asyncio.run(credential_store.load())
+    except Exception:
+        logger.warning("Could not read credentials saved in the app; using .env only", exc_info=True)
     
     # Check current configuration
     settings = check_current_configuration()

@@ -13,6 +13,7 @@ Exit 0: all accounts pass (new row count >= reference row count)
 Exit 1: regression detected in at least one account
 """
 import argparse
+import asyncio
 import sys
 import tempfile
 from datetime import datetime, timedelta
@@ -23,19 +24,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import pandas as pd
 
 from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
+from src.services.database_manager.operations import AccountOperations
 from src.services.statement_processor.document_extractor import DocumentExtractor
-
-# Maps schema key → account nickname (reverse of nickname_to_schema_key)
-_KEY_TO_NICKNAME = {
-    "amazon_pay_icici": "Amazon Pay ICICI Credit Card",
-    "axis_atlas": "Axis Atlas Credit Card",
-    "cashback_sbi": "Cashback SBI Credit Card",
-    "swiggy_hdfc": "Swiggy HDFC Credit Card",
-    "sbi_savings": "SBI Savings Account",
-    "yes_bank_savings": "Yes Bank Savings Account",
-    "axis_bank_savings": "Axis Bank Savings Account",
-}
-
 
 def _previous_month(ref: datetime = None) -> str:
     ref = ref or datetime.now()
@@ -44,7 +34,7 @@ def _previous_month(ref: datetime = None) -> str:
     return prev.strftime("%Y-%m")
 
 
-def _schema_key_from_csv_stem(stem: str) -> str:
+def _slug_from_csv_stem(stem: str) -> str:
     """e.g. 'amazon_pay_icici_20260503' → 'amazon_pay_icici'"""
     parts = stem.split("_")
     if parts and parts[-1].isdigit() and len(parts[-1]) == 8:
@@ -82,20 +72,24 @@ def validate(month: str) -> bool:
 
     print(f"Reference CSVs: {len(ref_csvs)}   Unlocked PDFs: {len(unlocked_pdfs)}\n")
 
+    parser_keys = {
+        a["slug"]: a["parser_key"] for a in asyncio.run(AccountOperations.get_all_accounts())
+    }
+
     regressions = []
 
     for ref_info in ref_csvs:
         ref_stem = Path(ref_info["name"]).stem  # e.g. "amazon_pay_icici_20260503"
-        schema_key = _schema_key_from_csv_stem(ref_stem)
-        nickname = _KEY_TO_NICKNAME.get(schema_key)
+        slug = _slug_from_csv_stem(ref_stem)
+        parser_key = parser_keys.get(slug)
 
-        if not nickname:
-            print(f"  {ref_stem}: SKIP (no nickname mapping for key '{schema_key}')")
+        if not parser_key:
+            print(f"  {ref_stem}: SKIP (no account with a parser for slug '{slug}')")
             continue
 
         # Find matching unlocked PDF (stem without date suffix matches)
         pdf_match = next(
-            (p for p in unlocked_pdfs if schema_key in p["name"]),
+            (p for p in unlocked_pdfs if slug in p["name"]),
             None,
         )
         if not pdf_match:
@@ -125,7 +119,7 @@ def validate(month: str) -> bool:
             # Extract with updated schema
             try:
                 result = extractor.extract_from_pdf(
-                    str(pdf_path), account_nickname=nickname, save_results=False
+                    str(pdf_path), parser_key, slug, save_results=False
                 )
             except Exception as e:
                 print(f"  {ref_stem}: ERROR during extraction — {e}")
@@ -145,7 +139,7 @@ def validate(month: str) -> bool:
                 continue
 
             # Standardize
-            method_name = f"process_{schema_key}"
+            method_name = f"process_{parser_key}"
             if not hasattr(standardizer, method_name):
                 print(f"  {ref_stem}: SKIP (no standardizer method '{method_name}')")
                 continue

@@ -8,6 +8,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from src.apis.routes.account_routes import router as account_router
 from src.apis.routes.auth_routes import router as auth_router
 from src.apis.routes.transaction_read_routes import router as transaction_read_router
 from src.apis.routes.transaction_write_routes import router as transaction_write_router
@@ -19,6 +20,10 @@ from src.apis.routes.splitwise_routes import router as splitwise_router
 from src.apis.routes.email_ingestion_routes import router as email_ingestion_router
 from src.apis.routes.review_queue_routes import router as review_queue_router
 from src.apis.routes.budget_routes import router as budget_router
+from src.apis.routes.gmail_routes import callback_router as gmail_callback_router
+from src.apis.routes.gmail_routes import router as gmail_router
+from src.services.accounts import passwords
+from src.services.email_ingestion import credential_store
 from src.utils.auth_deps import get_current_user
 from src.utils.logger import get_logger, setup_logging
 from src.utils.settings import get_settings
@@ -37,6 +42,10 @@ async def lifespan(app: FastAPI):
     # Re-run after all imports complete so agentic_doc's basicConfig(force=True)
     # does not wipe our RotatingFileHandler.
     setup_logging()
+
+    # Fails startup on a missing or wrong encryption key.
+    await passwords.prepare_statement_passwords()
+    await credential_store.load_on_startup()
 
     _scheduler = AsyncIOScheduler()
 
@@ -91,6 +100,8 @@ async def healthz():
 
 # Auth routes — public (no auth dependency)
 app.include_router(auth_router, prefix="/api")
+# Google redirects here; protected by the single-use OAuth state.
+app.include_router(gmail_callback_router, prefix="/api")
 
 # All other routes — protected
 _auth = [Depends(get_current_user)]
@@ -104,6 +115,8 @@ app.include_router(splitwise_router, prefix="/api/splitwise", dependencies=_auth
 app.include_router(email_ingestion_router, prefix="/api", dependencies=_auth)
 app.include_router(review_queue_router, prefix="/api", dependencies=_auth)
 app.include_router(budget_router, prefix="/api", dependencies=_auth)
+app.include_router(account_router, prefix="/api", dependencies=_auth)
+app.include_router(gmail_router, prefix="/api", dependencies=_auth)
 
 
 if __name__ == "__main__":

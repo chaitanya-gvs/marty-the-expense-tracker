@@ -19,7 +19,7 @@ Skipped (no side-effects):
 Usage (run from backend/ on the instance):
     poetry run python scripts/smoke_test_extraction.py
 
-To test a different statement, change GCS_PDF_PATH and ACCOUNT_NICKNAME below.
+To test a different statement, change GCS_PDF_PATH, PARSER_KEY and ACCOUNT_SLUG below.
 """
 
 import os
@@ -48,7 +48,8 @@ if _gcp_creds and not Path(_gcp_creds).is_absolute():
 # Configuration — update these to point at a different statement
 # ---------------------------------------------------------------------------
 GCS_PDF_PATH = "2026-03/unlocked_statements/swiggy_hdfc_20260406.pdf"
-ACCOUNT_NICKNAME = "Swiggy HDFC Credit Card"
+PARSER_KEY = "swiggy_hdfc"
+ACCOUNT_SLUG = "swiggy_hdfc"
 # ---------------------------------------------------------------------------
 
 PASS = "\033[92mPASS\033[0m"
@@ -81,7 +82,7 @@ try:
     from src.services.statement_processor.pdf_page_filter import PDFPageFilter
     from src.services.orchestrator.transaction_standardizer import TransactionStandardizer
     from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
-    from src.utils.filename_utils import nickname_to_schema_key
+    from src.services.statement_processor.schemas import BANK_STATEMENT_MODELS
     check("Imports OK", True)
 except Exception as e:
     check("Imports OK", False, str(e))
@@ -115,8 +116,8 @@ extractor = DocumentExtractor.__new__(DocumentExtractor)
 extractor.api_key = api_key
 extractor.client = LandingAIADE(apikey=api_key)
 
-schema = extractor._get_schema_from_filename(pdf_path.name, ACCOUNT_NICKNAME)
-if not check("Schema resolved", schema is not None, f"nickname='{ACCOUNT_NICKNAME}'"):
+schema = BANK_STATEMENT_MODELS.get(PARSER_KEY)
+if not check("Schema resolved", schema is not None, f"parser_key='{PARSER_KEY}'"):
     sys.exit(1)
 info(f"Schema: {schema.__name__}")
 
@@ -126,11 +127,10 @@ info(f"Schema: {schema.__name__}")
 # ---------------------------------------------------------------------------
 print("\n=== Step 1: Page filter ===")
 
-schema_key = extractor._get_schema_key(ACCOUNT_NICKNAME)
 page_filter = PDFPageFilter()
 
 try:
-    parse_path, kept_pages = page_filter.filter_transaction_pages(pdf_path, schema_key)
+    parse_path, kept_pages = page_filter.filter_transaction_pages(pdf_path, PARSER_KEY)
     check("Page filter completed", True)
 except Exception as e:
     check("Page filter completed", False, str(e))
@@ -233,8 +233,7 @@ print()
 # ---------------------------------------------------------------------------
 print("\n=== Step 6: Save temp CSV ===")
 
-prefix = nickname_to_schema_key(ACCOUNT_NICKNAME)
-csv_name = f"{prefix}_smoke.csv"
+csv_name = f"{ACCOUNT_SLUG}_smoke.csv"
 csv_path = tmp_dir / csv_name
 df.to_csv(csv_path, index=False, encoding="utf-8")
 
@@ -248,10 +247,10 @@ info(f"CSV path: {csv_path}")
 print("\n=== Step 7: Standardize ===")
 
 standardizer = TransactionStandardizer()
-std_df = standardizer.process_csv_file(csv_path)
+std_df = standardizer.process_csv_file(csv_path, PARSER_KEY)
 
 if not check("Standardized DataFrame non-empty", not std_df.empty, f"{len(std_df)} rows"):
-    print("  process_csv_file returned empty — check account nickname routing in process_csv_file()")
+    print("  process_csv_file returned empty — check PARSER_KEY")
     sys.exit(1)
 
 check("Has 'amount' column",           "amount"           in std_df.columns, str(list(std_df.columns)))

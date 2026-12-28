@@ -23,13 +23,18 @@ import pandas as pd
 from dateutil.relativedelta import relativedelta
 from googleapiclient.discovery import build
 
+from src.services.accounts.resolver import (
+    AmbiguousAccountError,
+    NoAccountError,
+    accounts_for_sender,
+    resolve_statement_account,
+)
 from src.services.database_manager.operations import AccountOperations, StatementLogOperations, TransactionOperations
 from src.services.email_ingestion.client import EmailClient
 from src.services.email_ingestion.token_manager import TokenManager
 from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
 from src.services.statement_processor.document_extractor import DocumentExtractor
 from .transaction_standardizer import TransactionStandardizer
-from src.utils.filename_utils import nickname_to_schema_key
 from src.services.statement_processor.pdf_unlocker import PDFUnlocker
 from src.services.splitwise_processor.service import SplitwiseService
 from src.utils.logger import get_logger
@@ -38,6 +43,7 @@ from src.utils.settings import get_settings
 from .statement_extractor_helper import StatementExtractorHelper
 from .splitwise_processor_helper import SplitwiseProcessorHelper
 from .data_standardizer_helper import DataStandardizerHelper
+from src.services.email_ingestion.credential_store import credential_store
 from src.services.email_ingestion.dedup_service import DeduplicationService
 from src.services.database_manager.operations.review_queue_operations import ReviewQueueOperations
 from src.services.email_ingestion.alert_ingestion_service import AlertIngestionService
@@ -45,9 +51,11 @@ from src.services.email_ingestion.alert_ingestion_service import AlertIngestionS
 logger = get_logger(__name__)
 
 
-def get_secondary_account_setting() -> bool:
-    """Get secondary account setting from environment variables."""
-    enable_secondary = os.getenv("ENABLE_SECONDARY_ACCOUNT", "false").lower()
+def get_secondary_account_setting() -> Optional[bool]:
+    """ENABLE_SECONDARY_ACCOUNT, or None if it is not set."""
+    enable_secondary = os.getenv("ENABLE_SECONDARY_ACCOUNT", "").lower()
+    if not enable_secondary:
+        return None
     return enable_secondary in ("true", "1", "yes", "on")
 
 
@@ -141,6 +149,7 @@ class StatementWorkflow:
     """Orchestrates the complete statement processing workflow"""
 
     DATE_RANGE_SAFETY_BUFFER_DAYS = 3
+    _secondary_skipped = False
 
     def __init__(
         self,
@@ -154,13 +163,16 @@ class StatementWorkflow:
         Args:
             account_ids: List of account IDs to use. If None, uses default accounts based on enable_secondary_account
             enable_secondary_account: If True, includes secondary account. If False, only uses primary account.
-                                    If None, uses environment variable ENABLE_SECONDARY_ACCOUNT (default: False)
+                                    If None, uses environment variable ENABLE_SECONDARY_ACCOUNT, and if that
+                                    is unset, includes it when it is connected.
             event_callback: Optional callable invoked with a status event dict at key workflow moments.
                             Used by the API layer to stream real-time progress over SSE.
         """
         # Get secondary account setting from environment if not provided
         if enable_secondary_account is None:
             enable_secondary_account = get_secondary_account_setting()
+        if enable_secondary_account is None:
+            enable_secondary_account = credential_store.is_connected("secondary")
         
         # Set account IDs based on secondary account flag
         if account_ids is None:
@@ -170,6 +182,13 @@ class StatementWorkflow:
                 self.account_ids = ["primary"]  # Only chaitanyagvs23@gmail.com
         else:
             self.account_ids = account_ids
+        
+        # An unconnected secondary account is left out rather than failing the run.
+        self._secondary_skipped = (
+            "secondary" in self.account_ids and not credential_store.is_connected("secondary")
+        )
+        if self._secondary_skipped:
+            self.account_ids = [a for a in self.account_ids if a != "secondary"]
         
         self.enable_secondary_account = enable_secondary_account
         self.event_callback = event_callback
@@ -185,6 +204,9 @@ class StatementWorkflow:
         self.pdf_unlocker = PDFUnlocker()
         self.password_manager = BankPasswordManager()
         self.splitwise_service = SplitwiseService()
+        # Accounts resolved for this run's statements, by id. Kept out of
+        # statement_data so stored passwords never travel with it.
+        self._statement_accounts: Dict[str, dict] = {}
         
         # Create temp directory for processing
         self.temp_dir = Path(tempfile.mkdtemp(prefix="statement_processing_"))
@@ -495,9 +517,9 @@ class StatementWorkflow:
     async def _download_statements_from_sender(self, sender_email: str, start_date: str, end_date: str) -> List[Dict[str, Any]]:
         """Download all statements from a specific sender within date range from all email accounts"""
         logger.info(f"🔍 Searching for statements from {sender_email}", extra=self._log_extra())
-        _account_info = await AccountOperations.get_account_by_sender_email(sender_email)
-        _account_db_id = str(_account_info["id"]) if _account_info else None
-        account_nickname = _account_info.get("nickname") if _account_info else None
+        # Every account on the sender, so one without a parser is never mistaken for another.
+        sender_accounts = accounts_for_sender(await AccountOperations.get_all_accounts(), sender_email)
+        account_nickname = ", ".join(str(a.get("nickname")) for a in sender_accounts) or None
         self._emit(
             "email_search_started", "email_search",
             f"Searching for statements from {sender_email} ({start_date} → {end_date})",
@@ -559,9 +581,17 @@ class StatementWorkflow:
                                 attachment_id = attachment.get("attachment_id")
                                 original_filename = attachment.get("filename", "statement.pdf")
 
+                                account = self._resolve_account(
+                                    sender_accounts, sender_email, subject, original_filename
+                                )
+                                if account is None:
+                                    continue
+                                resolved_id = str(account["id"])
+                                self._statement_accounts[resolved_id] = account
+
                                 # Early skip: don't download if already extracted/db_inserted
-                                normalized_filename = await self._generate_normalized_filename(
-                                    sender_email, email_date, original_filename
+                                normalized_filename = self._generate_normalized_filename(
+                                    account["slug"], email_date
                                 )
                                 log_key = normalized_filename.replace("_locked.pdf", "")
                                 if await StatementLogOperations.check_already_extracted(log_key):
@@ -604,6 +634,10 @@ class StatementWorkflow:
                                 statement_month = self._get_previous_month_folder(email_date)
                                 all_downloaded_statements.append({
                                     "sender_email": sender_email,
+                                    "account_id": resolved_id,
+                                    "account_slug": account["slug"],
+                                    "account_nickname": account.get("nickname"),
+                                    "parser_key": account["parser_key"],
                                     "email_date": email_date,
                                     "email_subject": subject,
                                     "original_filename": original_filename,
@@ -621,8 +655,8 @@ class StatementWorkflow:
                                         "statement_month": statement_month,
                                         "status": "downloaded",
                                         "job_id": self.job_id,
-                                        "account_id": _account_db_id,
-                                        "account_nickname": account_nickname,
+                                        "account_id": resolved_id,
+                                        "account_nickname": account.get("nickname"),
                                     })
                                 except Exception:
                                     logger.warning(f"Failed to upsert log for {log_key}", exc_info=True, extra=self._log_extra())
@@ -653,7 +687,7 @@ class StatementWorkflow:
         
         logger.info(f"Total statements downloaded for {sender_email}: {len(all_downloaded_statements)}", extra=self._log_extra())
 
-        # Deduplicate: keep only the latest statement per (sender, statement_month)
+        # Deduplicate: keep only the latest statement per (account, statement_month)
         deduplicated = self._deduplicate_statements_by_account_month(all_downloaded_statements)
 
         self._emit(
@@ -673,14 +707,14 @@ class StatementWorkflow:
         self, statements: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
         """
-        For each (sender_email, statement_month) group keep only the statement
+        For each (account, statement_month) group keep only the statement
         with the latest email date (most recent = most up-to-date).
         Emits statement_duplicate_skipped for every dropped statement.
         """
         groups: Dict[tuple, Dict[str, Any]] = {}
         for s in statements:
             month = self._get_previous_month_folder(s["email_date"])
-            key = (s["sender_email"], month)
+            key = (s["account_id"], month)
             existing = groups.get(key)
             if existing is None:
                 groups[key] = s
@@ -714,25 +748,45 @@ class StatementWorkflow:
                     )
         return list(groups.values())
 
-    async def _unlock_pdf_async(self, pdf_path: Path, sender_email: str, account_nickname: Optional[str] = None) -> Dict[str, Any]:
+    def _resolve_account(
+        self, sender_accounts: List[dict], sender_email: str, subject: str, filename: str
+    ) -> Optional[dict]:
+        """The account for one attachment, or None (with a warning) to skip it."""
+        try:
+            account = resolve_statement_account(sender_accounts, sender_email, subject, filename)
+            if account.get("parser_key"):
+                return account
+            reason = f"{account.get('nickname')} has no statement parser yet"
+        except (NoAccountError, AmbiguousAccountError) as e:
+            reason = str(e)
+        message = f"Skipped {filename}: {reason}"
+        logger.warning(message, extra=self._log_extra())
+        self._emit(
+            "pdf_skipped_no_account", "pdf_download", message,
+            level="warning", data={"filename": filename, "sender": sender_email},
+        )
+        return None
+
+    async def _unlock_pdf_async(self, pdf_path: Path, account_id: str, account_slug: str) -> Dict[str, Any]:
         """Async version of PDF unlocking that uses async password lookup"""
         try:
             # Ensure pdf_path is a Path object
             pdf_path = Path(pdf_path)
             logger.info(f"Unlocking PDF: {pdf_path.name}", extra=self._log_extra())
             
-            # Get password using async method
-            password = await self.password_manager.get_password_for_sender_async(sender_email)
+            # The password of the account this statement was resolved to
+            account = self._statement_accounts.get(account_id)
+            password = self.password_manager.get_password_for_account(account) if account else None
             if not password:
                 return {
                     "success": False,
-                    "error": f"No password found for sender: {sender_email}"
+                    "error": f"No password found for account: {account_slug}"
                 }
             
             logger.info("Password found", extra=self._log_extra())
             
             # Use the existing PDF unlocker with the password
-            unlock_result = self.pdf_unlocker.unlock_pdf_with_password(pdf_path, password, account_nickname=account_nickname)
+            unlock_result = self.pdf_unlocker.unlock_pdf_with_password(pdf_path, password, account_slug=account_slug)
             return unlock_result
             
         except Exception as e:
@@ -742,20 +796,9 @@ class StatementWorkflow:
                 "error": str(e)
             }
 
-    async def _generate_normalized_filename(self, sender_email: str, email_date: str, original_filename: str) -> str:
-        """Generate normalized filename for the statement"""
+    def _generate_normalized_filename(self, account_slug: str, email_date: str) -> str:
+        """Generate the {account}_{date} filename for a statement"""
         try:
-            # Get account nickname
-            account_nickname = await AccountOperations.get_account_nickname_by_sender(sender_email)
-            
-            if not account_nickname:
-                # Fallback to sender email
-                account_nickname = sender_email.replace("@", "_").replace(".", "_")
-                logger.warning(f"No account nickname found, using fallback: {account_nickname}", extra=self._log_extra())
-            
-            # Process nickname: {account}_{date} convention (no savings, credit card, account suffix)
-            processed_nickname = nickname_to_schema_key(account_nickname)
-            
             # Parse email date (handle Gmail format)
             try:
                 # Try Gmail format first: "Wed, 03 Sep 2025 06:48:41 +0530"
@@ -776,7 +819,7 @@ class StatementWorkflow:
             date_str = email_datetime.strftime("%Y%m%d")
             
             # Generate normalized filename (no secondary suffix)
-            normalized_filename = f"{processed_nickname}_{date_str}_locked.pdf"
+            normalized_filename = f"{account_slug}_{date_str}_locked.pdf"
             
             return normalized_filename
             
@@ -825,8 +868,8 @@ class StatementWorkflow:
             log_key = statement_data.get("log_key") or normalized_filename.replace("_locked.pdf", "")
             
             # Unlock the PDF first
-            account_nickname = await AccountOperations.get_account_nickname_by_sender(sender_email)
-            unlock_result = await self._unlock_pdf_async(temp_file_path, sender_email, account_nickname=account_nickname)
+            account_slug = statement_data["account_slug"]
+            unlock_result = await self._unlock_pdf_async(temp_file_path, statement_data["account_id"], account_slug)
             if not unlock_result.get("success"):
                 logger.warning(f"Could not unlock PDF for upload: {normalized_filename}", extra=self._log_extra())
                 return None
@@ -836,12 +879,7 @@ class StatementWorkflow:
             # Generate cloud path for unlocked statement: {account}_{date}.pdf
             _date_match = re.search(r"_(\d{8})(?:_locked)?\.pdf$", normalized_filename)
             _date_str = _date_match.group(1) if _date_match else datetime.now().strftime("%Y%m%d")
-            if account_nickname:
-                _nick_clean = nickname_to_schema_key(account_nickname)
-                unlocked_filename = f"{_nick_clean}_{_date_str}.pdf"
-            else:
-                # Fallback: strip _locked suffix from normalized filename
-                unlocked_filename = normalized_filename.replace("_locked.pdf", ".pdf")
+            unlocked_filename = f"{account_slug}_{_date_str}.pdf"
             cloud_path = self._generate_cloud_path(sender_email, email_date, unlocked_filename)
             
             self._emit(
@@ -949,30 +987,9 @@ class StatementWorkflow:
             except Exception:
                 logger.warning(f"Failed to update transaction_count in log for {csv_file_path.name}", exc_info=True, extra=self._log_extra())
 
-            # Extract search pattern from CSV filename for database lookup
-            search_pattern = extract_search_pattern_from_csv_filename(csv_file_path.name)
-            
-            # Get account nickname using database lookup
-            account_nickname = await self.transaction_standardizer.get_account_name(search_pattern)
-            
-            # Convert DataFrame to list of dictionaries
-            extracted_data = []
-            for _, row in df.iterrows():
-                row_dict = {}
-                for col, value in row.items():
-                    if pd.isna(value):
-                        row_dict[col] = ""
-                    else:
-                        row_dict[col] = str(value).strip()
-                
-                # Add metadata
-                row_dict['source_file'] = csv_file_path.name  # Use full filename for traceability
-                row_dict['account'] = account_nickname  # Use database lookup result
-                
-                extracted_data.append(row_dict)
-            
-            # Use dynamic processing method lookup with search pattern
-            standardized_df = await self.transaction_standardizer.process_with_dynamic_method(df, search_pattern, csv_file_path.name)
+            standardized_df = await self.transaction_standardizer.process_with_dynamic_method(
+                df, statement_data["account_slug"], csv_file_path.name
+            )
             
             # Convert DataFrame to list of dictionaries
             if not standardized_df.empty:
@@ -1033,6 +1050,14 @@ class StatementWorkflow:
                 "workflow_started", "workflow",
                 "Starting full statement processing workflow",
                 data={"mode": "full"},
+            )
+        
+        if self._secondary_skipped:
+            message = "Secondary Gmail account is not connected — skipped"
+            logger.warning(message, extra=self._log_extra())
+            self._emit(
+                "token_refresh_skipped", "token_refresh", message,
+                account="secondary", level="warning",
             )
         
         workflow_results = {
@@ -1158,10 +1183,20 @@ class StatementWorkflow:
 
                                 # Skip sender entirely if all their statements are already db_inserted
                                 if not override:
-                                    account_nickname_for_check = await AccountOperations.get_account_nickname_by_sender(sender_email)
-                                    sender_done = await StatementLogOperations.check_sender_fully_complete(
-                                        sender_email, expected_statement_month
+                                    sender_accounts = accounts_for_sender(
+                                        await AccountOperations.get_all_accounts(), sender_email
                                     )
+                                    parsed = [a for a in sender_accounts if a.get("parser_key")]
+                                    account_nickname_for_check = ", ".join(str(a.get("nickname")) for a in parsed)
+                                    # Old log rows may lack account_id, so a lone account is checked by sender.
+                                    if len(parsed) > 1:
+                                        sender_done = await StatementLogOperations.check_accounts_complete(
+                                            [str(a["id"]) for a in parsed], expected_statement_month
+                                        )
+                                    else:
+                                        sender_done = await StatementLogOperations.check_sender_fully_complete(
+                                            sender_email, expected_statement_month
+                                        )
                                     if sender_done:
                                         logger.info(
                                             f"All statements already complete for {sender_email} ({expected_statement_month}) — skipping",
@@ -1220,23 +1255,17 @@ class StatementWorkflow:
 
                                             # Update last_statement_date and last_processed_at for this account
                                             try:
-                                                account = await AccountOperations.get_account_by_statement_sender(
-                                                    statement_data["sender_email"]
+                                                stmt_month = self._get_previous_month_folder(statement_data["email_date"])
+                                                year_num = int(stmt_month[:4])
+                                                month_num = int(stmt_month[5:])
+                                                last_day = calendar.monthrange(year_num, month_num)[1]
+                                                last_day_date = date(year_num, month_num, last_day)
+                                                await AccountOperations.update_last_statement_date(statement_data["account_id"], last_day_date)
+                                                await AccountOperations.update_last_processed_at(statement_data["account_id"])
+                                                logger.info(
+                                                    f"Updated account {statement_data['account_nickname']}: "
+                                                    f"last_statement_date={last_day_date.isoformat()}"
                                                 )
-                                                if account:
-                                                    stmt_month = self._get_previous_month_folder(statement_data["email_date"])
-                                                    year_num = int(stmt_month[:4])
-                                                    month_num = int(stmt_month[5:])
-                                                    last_day = calendar.monthrange(year_num, month_num)[1]
-                                                    last_day_date = date(year_num, month_num, last_day)
-                                                    await AccountOperations.update_last_statement_date(str(account["id"]), last_day_date)
-                                                    await AccountOperations.update_last_processed_at(str(account["id"]))
-                                                    logger.info(
-                                                        f"Updated account {account.get('nickname', statement_data['sender_email'])}: "
-                                                        f"last_statement_date={last_day_date.isoformat()}"
-                                                    )
-                                                else:
-                                                    logger.warning(f"Could not find account for sender {statement_data['sender_email']} — skipping date update", extra=self._log_extra())
                                             except Exception as e:
                                                 logger.warning(f"Failed to update account dates for {statement_data['sender_email']}: {e}", extra=self._log_extra())
                                         else:
@@ -1760,24 +1789,16 @@ class StatementWorkflow:
     async def check_statement_already_extracted(self, statement_data: Dict[str, Any]) -> bool:
         """Check if we already have extracted CSV data for this specific statement"""
         try:
-            sender_email = statement_data["sender_email"]
             email_date = statement_data["email_date"]
             normalized_filename = statement_data["normalized_filename"]
             
-            
-            # Get account nickname to determine expected CSV filename pattern
-            account_nickname = await AccountOperations.get_account_nickname_by_sender(sender_email)
-            if not account_nickname:
-                logger.warning(f"No account nickname found for sender: {sender_email}", extra=self._log_extra())
-                return False
-            
-            # Generate expected CSV filename pattern (matches document_extractor: {account}_{date}.csv)
-            nickname_clean = nickname_to_schema_key(account_nickname)
+            # Expected CSV filename pattern (matches document_extractor: {account}_{date}.csv)
+            account_slug = statement_data["account_slug"]
             
             # Extract date from normalized filename or use email date
             date_str = self._extract_date_from_filename(normalized_filename) or self._extract_date_from_email_date(email_date)
             # Match {account}_{date}.csv or legacy {account}_{date}_extracted.csv
-            expected_prefix = f"{nickname_clean}_{date_str}"
+            expected_prefix = f"{account_slug}_{date_str}"
             
             # Calculate the month directory for cloud storage (use previous month logic)
             start_date, end_date = self._calculate_splitwise_date_range()

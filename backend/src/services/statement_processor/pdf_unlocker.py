@@ -12,7 +12,6 @@ from typing import Dict, Any, Optional
 
 import fitz
 
-from src.utils.filename_utils import nickname_to_schema_key
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -25,7 +24,7 @@ class PDFUnlocker:
         self.unlocked_dir = Path("/tmp/statements/unlocked_statements")
         self.unlocked_dir.mkdir(parents=True, exist_ok=True)
 
-    def unlock_pdf_with_password(self, pdf_path: Path, password: str, account_nickname: Optional[str] = None) -> Dict[str, Any]:
+    def unlock_pdf_with_password(self, pdf_path: Path, password: str, account_slug: Optional[str] = None) -> Dict[str, Any]:
         """
         Unlock a password-protected PDF with a provided password.
 
@@ -39,7 +38,7 @@ class PDFUnlocker:
             logger.info(f"Unlocking PDF with provided password: {pdf_path.name}")
 
             if self._unlock_pdf_with_password(pdf_path, password):
-                saved_path = self._save_unlocked_pdf(pdf_path, account_nickname=account_nickname)
+                saved_path = self._save_unlocked_pdf(pdf_path, account_slug=account_slug)
                 if saved_path:
                     logger.info(f"Unlocked PDF saved to: {saved_path}")
                     return {"success": True, "unlocked_path": saved_path}
@@ -49,21 +48,6 @@ class PDFUnlocker:
         except Exception as e:
             logger.error("Error unlocking PDF", exc_info=True)
             return {"success": False, "error": str(e)}
-
-    def _get_sender_email_from_filename(self, filename: str) -> Optional[str]:
-        """Map bank name in filename to the known statement sender email."""
-        filename_lower = filename.lower()
-        if "axis" in filename_lower:
-            return "cc.statements@axisbank.com"
-        if "hdfc" in filename_lower:
-            return "emailstatements.cc@hdfcbank.net"
-        if "icici" in filename_lower:
-            return "credit_cards@icicibank.com"
-        if "sbi" in filename_lower:
-            return "Statements@sbicard.com"
-        if "yes" in filename_lower:
-            return "estatement@yesbank.in"
-        return None
 
     def _unlock_pdf_with_password(self, pdf_path: Path, password: str) -> bool:
         """Authenticate and create an unlocked copy of the PDF."""
@@ -90,14 +74,14 @@ class PDFUnlocker:
             logger.error("PyMuPDF unlock failed", exc_info=True)
             return False
 
-    def _save_unlocked_pdf(self, original_path: Path, account_nickname: Optional[str] = None) -> Optional[str]:
+    def _save_unlocked_pdf(self, original_path: Path, account_slug: Optional[str] = None) -> Optional[str]:
         """Move the temporary unlocked PDF to the final output directory."""
         try:
             if not hasattr(self, "_temp_unlocked_path") or not self._temp_unlocked_path.exists():
                 logger.error("No temporary unlocked PDF found")
                 return None
 
-            normalized_filename = self._generate_normalized_unlocked_filename(original_path.name, account_nickname=account_nickname)
+            normalized_filename = self._generate_normalized_unlocked_filename(original_path.name, account_slug=account_slug)
             output_file = self.unlocked_dir / normalized_filename
             shutil.move(str(self._temp_unlocked_path), str(output_file))
             self._temp_unlocked_path = None
@@ -107,25 +91,11 @@ class PDFUnlocker:
             logger.error("Error saving unlocked PDF", exc_info=True)
             return None
 
-    def _generate_normalized_unlocked_filename(self, original_filename: str, account_nickname: Optional[str] = None) -> str:
-        """Generate a normalized output filename using the account nickname."""
-        try:
-            formatted_date = self._extract_date_from_filename(original_filename)
-
-            if account_nickname:
-                base_name = nickname_to_schema_key(account_nickname)
-                return f"{base_name}_{formatted_date}.pdf"
-
-            sender_email = self._get_sender_email_from_filename(original_filename)
-            if sender_email:
-                base_name = sender_email.split("@")[1].split(".")[0].lower()
-                return f"{base_name}_{formatted_date}.pdf"
-
-            return f"{Path(original_filename).stem}.pdf"
-
-        except Exception:
-            logger.error("Error generating normalized unlocked filename", exc_info=True)
-            return f"{Path(original_filename).stem}.pdf"
+    def _generate_normalized_unlocked_filename(self, original_filename: str, account_slug: Optional[str] = None) -> str:
+        """{account}_{date}.pdf, or the original name when the account is unknown."""
+        if account_slug:
+            return f"{account_slug}_{self._extract_date_from_filename(original_filename)}.pdf"
+        return f"{Path(original_filename).stem}.pdf"
 
     def _extract_date_from_filename(self, filename: str) -> str:
         """Extract date from filename or fall back to today."""

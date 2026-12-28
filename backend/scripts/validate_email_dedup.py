@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.services.email_ingestion.client import EmailClient
+from src.services.email_ingestion.credential_store import credential_store  # noqa: E402
 from src.services.email_ingestion.parsers import parser_registry
 from src.services.email_ingestion.parsers.base import BaseAlertParser
 from src.services.database_manager.operations.account_operations import AccountOperations
@@ -29,7 +30,7 @@ from src.services.email_ingestion.dedup_service import DeduplicationService, DAT
 get_candidates = TransactionOperations.get_statement_transactions_for_dedup
 
 
-def _should_skip(subject: str, body: str, account_nickname: str) -> bool:
+def _should_skip(subject: str, body: str, parser_key: str) -> bool:
     """Return True if this email should be silently skipped for this account.
 
     Three cases:
@@ -42,16 +43,16 @@ def _should_skip(subject: str, body: str, account_nickname: str) -> bool:
     """
     if BaseAlertParser.is_non_transaction_subject(subject):
         return True
-    nick_lower = account_nickname.lower()
     combined_lower = f"{subject}\n{body}".lower()
-    if "axis bank savings account" in nick_lower and "credit card no." in combined_lower:
+    if parser_key == "axis_bank_savings" and "credit card no." in combined_lower:
         return True
-    if "axis atlas credit card" in nick_lower and "account number:" in combined_lower:
+    if parser_key == "axis_atlas" and "account number:" in combined_lower:
         return True
     return False
 
 
 async def validate(date_from: date, date_to: date, account_filter: str | None):
+    await credential_store.load()
     accounts = await AccountOperations.get_all_accounts()
     alert_accounts = [
         a for a in accounts
@@ -73,7 +74,7 @@ async def validate(date_from: date, date_to: date, account_filter: str | None):
     for account in alert_accounts:
         nickname = account.get("nickname", account["alert_sender"])
         senders = [s.strip() for s in account["alert_sender"].split(",") if s.strip()]
-        account_parser = parser_registry.get_parser_for_account(nickname)
+        account_parser = parser_registry.get_parser(account.get("parser_key"))
         if not account_parser:
             print(f"  [WARN] No parser for account '{nickname}', skipping.")
             continue
@@ -100,7 +101,7 @@ async def validate(date_from: date, date_to: date, account_filter: str | None):
                 subject = content.get("subject", "") or ""
                 body = content.get("body", "") or ""
 
-                if _should_skip(subject, body, nickname):
+                if _should_skip(subject, body, account["parser_key"]):
                     stats["skipped"] += 1
                     overall["skipped"] += 1
                     continue

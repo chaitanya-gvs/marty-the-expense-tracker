@@ -230,6 +230,34 @@ class StatementLogOperations:
                 return False
 
     @staticmethod
+    async def check_accounts_complete(account_ids: list[str], statement_month: str) -> bool:
+        """Return True if every account has rows for the month, all db_inserted."""
+        if not account_ids:
+            return False
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            try:
+                result = await session.execute(
+                    text("""
+                        SELECT
+                            COUNT(DISTINCT account_id) AS accounts,
+                            COUNT(*) FILTER (WHERE status != 'db_inserted') AS unfinished
+                        FROM statement_processing_log
+                        WHERE account_id = ANY(CAST(:account_ids AS uuid[]))
+                          AND statement_month = :statement_month
+                    """),
+                    {"account_ids": list(account_ids), "statement_month": statement_month},
+                )
+                row = result.fetchone()
+                return row.accounts == len(set(account_ids)) and row.unfinished == 0
+
+            except Exception:
+                logger.error(
+                    "Failed to check completion of accounts for %s", statement_month, exc_info=True
+                )
+                return False
+
+    @staticmethod
     async def check_already_extracted(normalized_filename: str) -> bool:
         """Return True if the statement has already reached csv_extracted or beyond."""
         session_factory = get_session_factory()

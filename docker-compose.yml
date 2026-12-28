@@ -34,6 +34,8 @@ services:
       - ./backend/alembic.ini:/app/alembic.ini
       - ./backend/configs:/app/configs
       - backend_logs:/app/logs
+      # Encryption key for stored credentials — losing it loses them
+      - marty_data:/app/data
     environment:
       - APP_ENV=dev
       - DB_HOST=postgres
@@ -41,6 +43,10 @@ services:
       - DB_NAME=${POSTGRES_DB:-expense_db}
       - DB_USER=${POSTGRES_USER:-chaitanya}
       - DB_PASSWORD=${POSTGRES_PASSWORD:-}
+      # No "=": passed only when set, so an unset one never overrides
+      # configs/ or the default with an empty string.
+      - GMAIL_REDIRECT_URI
+      - MARTY_SECRET_KEY
     depends_on:
       postgres:
         condition: service_healthy
@@ -73,3 +79,4 @@ networks:
 volumes:
   postgres_data:
   backend_logs:
+  marty_data:

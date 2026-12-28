@@ -261,8 +261,10 @@ def build_combined_data(ids: Dict[str, str]) -> List[Dict[str, Any]]:
 async def run_passes(
     combined_data: List[Dict[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], Dict[str, int], Dict[str, int]]:
+    from src.services.email_ingestion.credential_store import credential_store  # noqa: E402
     from src.services.orchestrator.statement_workflow import StatementWorkflow  # noqa: E402
 
+    await credential_store.load()
     try:
         workflow = StatementWorkflow()
     except Exception as exc:

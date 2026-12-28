@@ -45,7 +45,7 @@ def _schema_key_from_filename(filename: str) -> str | None:
     parts = stem.rsplit("_", 1)
     if len(parts) == 2 and parts[1].isdigit() and len(parts[1]) == 8:
         stem = parts[0]
-    # Remove _credit_card or _account suffix (matches DocumentExtractor._get_schema_key logic)
+    # Remove _credit_card or _account suffix (matches the built-in parser keys)
     if stem.endswith("_credit_card"):
         stem = stem[:-12]
     elif stem.endswith("_account"):

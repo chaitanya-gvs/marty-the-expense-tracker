@@ -217,8 +217,9 @@ async def test_complete_workflow():
                         
                         # Unlock PDF
                         unlock_result = await workflow._unlock_pdf_async(
-                            statement_data["temp_file_path"], 
-                            statement_data["sender_email"]
+                            statement_data["temp_file_path"],
+                            statement_data["account_id"],
+                            statement_data["account_slug"],
                         )
                         
                         if not unlock_result.get("success"):

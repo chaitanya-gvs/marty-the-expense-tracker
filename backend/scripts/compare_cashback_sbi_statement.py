@@ -19,6 +19,7 @@ get_settings()  # initialise settings / load .env files
 
 # noqa: E402 - all module imports must come after path and settings setup
 from src.services.email_ingestion.client import EmailClient  # noqa: E402
+from src.services.email_ingestion.credential_store import credential_store  # noqa: E402
 from src.services.statement_processor.pdf_unlocker import PDFUnlocker  # noqa: E402
 from src.services.statement_processor.document_extractor import DocumentExtractor  # noqa: E402
 from src.utils.password_manager import get_password_manager  # noqa: E402
@@ -28,6 +29,7 @@ logger = get_logger(__name__)
 
 SENDER = "Statements@sbicard.com"
 NICKNAME = "Cashback SBI Credit Card"
+SLUG = "cashback_sbi"
 # Search window: April–June 2026 to catch the latest statement
 SEARCH_START = "2026/04/01"
 SEARCH_END = "2026/06/01"
@@ -83,7 +85,7 @@ def unlock_pdf(locked_path: Path, password: str) -> Path | None:
     import shutil
     print("\n[2] Unlocking PDF with password…")
     unlocker = PDFUnlocker()
-    result = unlocker.unlock_pdf_with_password(locked_path, password, account_nickname=NICKNAME)
+    result = unlocker.unlock_pdf_with_password(locked_path, password, account_slug=SLUG)
     if result.get("success"):
         unlocked_path = Path(result["unlocked_path"])
         print(f"   Unlocked PDF → {unlocked_path}")
@@ -99,7 +101,7 @@ def extract_transactions(pdf_path: Path) -> list[dict]:
     """Run DocumentExtractor on the unlocked PDF, return list of row dicts."""
     print("\n[3] Extracting transactions from PDF…")
     extractor = DocumentExtractor()
-    result = extractor.extract_from_pdf(str(pdf_path), account_nickname=NICKNAME, save_results=False)
+    result = extractor.extract_from_pdf(str(pdf_path), "cashback_sbi", SLUG, save_results=False)
     if not result.get("success"):
         print(f"   Extraction failed: {result.get('error')}")
         return []
@@ -184,6 +186,7 @@ def compare(pdf_rows: list[dict], db_rows: list[dict]):
 
 
 async def main():
+    await credential_store.load()
     locked_pdf = download_statement()
     if not locked_pdf:
         sys.exit(1)

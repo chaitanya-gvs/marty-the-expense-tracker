@@ -57,7 +57,7 @@ flowchart LR
 - **Node.js 20+** recommended (matches `@types/node` in the frontend; Next.js 15 runs on modern Node).
 - **Optional (feature-dependent):**
   - Google Cloud project + bucket + service account for GCS uploads.
-  - Gmail OAuth credentials and refresh tokens for email ingestion.
+  - A Google OAuth client for email ingestion, connected in the app under **Settings → Gmail** ([setup guide](docs/gmail-setup.md)).
   - `OPENAI_API_KEY` for LLM usage in the pipeline.
   - `VISION_AGENT_API_KEY` (LandingAI / agentic-doc) for PDF extraction.
   - `SPLITWISE_API_KEY` for Splitwise HTTP API routes and workflow sync.
@@ -110,10 +110,15 @@ App: `http://localhost:3000`.
 | Variable / topic | Where | Purpose |
 |------------------|--------|---------|
 | `DB_*`, Gmail, GCS, OpenAI, Sentry, `CURRENT_USER_NAMES` | [backend/configs/](backend/configs/) via [backend/src/utils/settings.py](backend/src/utils/settings.py) | Backend runtime |
+| `GMAIL_REDIRECT_URI`, `MARTY_SECRET_KEY` | Backend environment; `.env` next to `docker-compose.yml` for Docker | Gmail sign-in callback and the key for stored secrets ([setup guide](docs/gmail-setup.md)) |
 | `VISION_AGENT_API_KEY`, `SPLITWISE_API_KEY` | Environment (often same `.env` files) | Extraction + Splitwise client (not all in Pydantic `Settings`) |
 | `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_APP_ENV` | [frontend/.env.local](frontend/.env.local) | API base URL and optional environment label |
 
 Full tables: [backend/README.md](backend/README.md), [frontend/README.md](frontend/README.md).
+
+## Gmail and stored secrets
+
+Connect Gmail under **Settings → Gmail**; [docs/gmail-setup.md](docs/gmail-setup.md) covers the Google Cloud setup, the encryption key (back it up) and rolling back. `GOOGLE_*` credentials in `.env` keep working.
 
 ## Key workflows
 
@@ -151,7 +156,7 @@ Balances are computed in Python from transactions that carry `split_breakdown` (
 |---------|-----------------|
 | DB connection errors | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`; PostgreSQL running; database created |
 | Alembic vs app mismatch | [backend/alembic.ini](backend/alembic.ini) `sqlalchemy.url` must point at the same DB you configure in `.env` (Alembic uses sync `postgresql://`; the app uses async `postgresql+asyncpg://` built from `DB_*`) |
-| Statement extraction fails | `VISION_AGENT_API_KEY`, PDF unlock password on `accounts`, Gmail tokens |
+| Statement extraction fails | `VISION_AGENT_API_KEY`, PDF unlock password on `accounts`, Gmail connection under **Settings → Gmail** |
 | Splitwise errors | `SPLITWISE_API_KEY` set for routes that instantiate [SplitwiseAPIClient](backend/src/services/splitwise_processor/client.py) |
 
 ## License

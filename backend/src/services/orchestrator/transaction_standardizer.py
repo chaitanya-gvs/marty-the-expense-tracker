@@ -12,6 +12,7 @@ from typing import Any, Optional, Tuple
 
 import pandas as pd
 
+from src.services.accounts.keys import PARSER_KEYS
 from src.services.database_manager.operations import AccountOperations
 from src.utils.logger import get_logger
 
@@ -184,58 +185,26 @@ class TransactionStandardizer:
             "_partial_date_raw": date_str if reason == "null_date" else None,
         }
 
-    async def get_account_name(self, search_pattern: str) -> str:
-        """Get account name using database lookup with search pattern"""
-        try:
-            # Try to get nickname from database using search pattern
-            nickname = await AccountOperations.get_account_nickname_by_pattern(search_pattern)
-            if nickname:
-                return nickname
-        except Exception as e:
-            logger.warning(f"Failed to get account name from database for pattern {search_pattern}: {e}")
-        
-        # Fallback: return the search pattern as-is
-        return search_pattern
-    
-    async def get_processing_method(self, search_pattern: str) -> str:
-        """Get the appropriate processing method name based on search pattern"""
-        try:
-            # Get account nickname from database using search pattern
-            nickname = await AccountOperations.get_account_nickname_by_pattern(search_pattern)
-            if nickname:
-                # Convert nickname to method name
-                # e.g., "Amazon Pay ICICI Credit Card" -> "process_amazon_pay_icici"
-                method_name = nickname.lower()
-                method_name = method_name.replace(" ", "_")
-                method_name = method_name.replace("credit_card", "")
-                method_name = method_name.replace("account", "")
-                method_name = method_name.strip("_")
-                method_name = f"process_{method_name}"
-                
-                # Check if method exists
-                if hasattr(self, method_name):
-                    return method_name
-        except Exception as e:
-            logger.warning(f"Failed to get processing method from database for pattern {search_pattern}: {e}")
-        
-        # If no method found, return default fallback
-        return "standardize_transactions"
-    
-    async def process_with_dynamic_method(self, df: pd.DataFrame, search_pattern: str, filename: str) -> pd.DataFrame:
-        """Process data using dynamic method lookup"""
-        method_name = await self.get_processing_method(search_pattern)
-        
-        # Get account name once for all methods
-        account_name = await self.get_account_name(search_pattern)
-        
-        if method_name == "standardize_transactions":
-            # Use the generic method
-            standardized_data = self.standardize_transactions(df.to_dict('records'), account_name)
-            return pd.DataFrame(standardized_data)
-        else:
-            # Use the specific method with account name
-            method = getattr(self, method_name)
-            return method(df, filename, account_name)
+    async def get_account_name(self, account_slug: str) -> str:
+        """The account's nickname, or the slug if there is no such account."""
+        account = await AccountOperations.get_account_by_slug(account_slug)
+        return (account or {}).get("nickname") or account_slug
+
+    async def process_with_dynamic_method(self, df: pd.DataFrame, account_slug: str, filename: str) -> pd.DataFrame:
+        """Standardize with the parser of the account named by ``account_slug``."""
+        account = await AccountOperations.get_account_by_slug(account_slug)
+        if not account:
+            logger.error(f"No account with slug {account_slug}; not standardizing {filename}")
+            return pd.DataFrame()
+        return self._process(df, account.get("parser_key"), filename, account.get("nickname"))
+
+    def _process(
+        self, df: pd.DataFrame, parser_key: Optional[str], filename: str, account_name: Optional[str] = None
+    ) -> pd.DataFrame:
+        if parser_key not in PARSER_KEYS:
+            logger.error(f"No statement parser for key {parser_key}; not standardizing {filename}")
+            return pd.DataFrame()
+        return getattr(self, f"process_{parser_key}")(df, filename, account_name)
     
     def process_amazon_pay_icici(self, df: pd.DataFrame, filename: str, account_name: str = None) -> pd.DataFrame:
         """Process Amazon Pay ICICI Credit Card data. Schema produces: Date, SerNo, Transaction Details, Amount (INR)."""
@@ -709,8 +678,8 @@ class TransactionStandardizer:
 
         return pd.DataFrame(standardized_data)
 
-    def process_csv_file(self, csv_path: Path) -> pd.DataFrame:
-        """Process a single CSV file based on its content"""
+    def process_csv_file(self, csv_path: Path, parser_key: str) -> pd.DataFrame:
+        """Process a single CSV file with the given parser"""
         filename = csv_path.name
         
         try:
@@ -718,24 +687,7 @@ class TransactionStandardizer:
             df = pd.read_csv(csv_path)
             logger.info(f"Read {len(df)} rows from {filename}")
             
-            # Determine processing method based on filename and content
-            if "amazon" in filename.lower() and "icici" in filename.lower():
-                return self.process_amazon_pay_icici(df, filename)
-            elif "axis" in filename.lower() and "savings" in filename.lower():
-                return self.process_axis_bank_savings(df, filename)
-            elif "axis" in filename.lower():
-                return self.process_axis_atlas(df, filename)
-            elif "swiggy" in filename.lower() and "hdfc" in filename.lower():
-                return self.process_swiggy_hdfc(df, filename)
-            elif "cashback" in filename.lower() and "sbi" in filename.lower():
-                return self.process_cashback_sbi(df, filename)
-            elif "sbi" in filename.lower():
-                return self.process_sbi_savings(df, filename)
-            elif "yes" in filename.lower() and ("savings" in filename.lower() or "bank" in filename.lower()):
-                return self.process_yes_bank_savings(df, filename)
-            else:
-                logger.warning(f"Unknown file type: {filename}")
-                return pd.DataFrame()
+            return self._process(df, parser_key, filename)
                 
         except Exception:
             logger.error(f"Error processing {filename}", exc_info=True)

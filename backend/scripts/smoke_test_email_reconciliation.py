@@ -330,10 +330,12 @@ async def run_passes(
     passes directly, without running the full pipeline.
     """
     # Import here (after TEST_MODE is set) so the engine picks up search_path
+    from src.services.email_ingestion.credential_store import credential_store  # noqa: E402
     from src.services.orchestrator.statement_workflow import StatementWorkflow  # noqa: E402
 
     # StatementWorkflow.__init__ tries to build email clients; that's fine since
     # we have valid credentials — we just don't call the email-fetching methods.
+    await credential_store.load()
     try:
         workflow = StatementWorkflow()
     except Exception as exc:

@@ -1,4 +1,4 @@
-import { ApiResponse, Transaction, Budget, BudgetOverride, BudgetSummary, BudgetsSummaryResponse, Category, Tag, TransactionFilters, TransactionSort, PaginationParams, TransferSuggestion, RefundSuggestion, SplitBreakdown, EmailMetadata, EmailDetails, EmailSearchFilters, ExpenseAnalytics, ExpenseAnalyticsFilters, SplitwiseFriend, SplitwiseFriendExpense, SettlementSummary, SettlementDetail, ReviewQueueResponse, EmailIngestionRunResponse } from "@/lib/types";
+import { ApiResponse, Transaction, Budget, BudgetOverride, BudgetSummary, BudgetsSummaryResponse, Category, Tag, TransactionFilters, TransactionSort, PaginationParams, TransferSuggestion, RefundSuggestion, SplitBreakdown, EmailMetadata, EmailDetails, EmailSearchFilters, ExpenseAnalytics, ExpenseAnalyticsFilters, SplitwiseFriend, SplitwiseFriendExpense, SettlementSummary, SettlementDetail, ReviewQueueResponse, EmailIngestionRunResponse, ManagedAccount, AccountCreate, AccountUpdate, ParserKey, GmailSlot, GmailStatus } from "@/lib/types";
 import type {
   WorkflowRunRequest,
   WorkflowRunResponse,
@@ -14,6 +14,34 @@ function getApiBaseUrl(): string {
     return "/api";
   }
   return process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api";
+}
+
+/** A failed API response. `message` is the server's own explanation when it sent one. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+/**
+ * `detail` is a string for a refused business rule and a list of
+ * `{loc, msg}` objects when request validation fails.
+ */
+async function errorMessage(response: Response): Promise<string> {
+  const body = await response.json().catch(() => null);
+  const detail: unknown = body?.detail;
+  if (typeof detail === "string" && detail) return detail;
+  if (Array.isArray(detail) && detail.length > 0) {
+    return detail
+      .map((item: { loc?: (string | number)[]; msg?: string }) => {
+        const field = (item.loc ?? []).filter((part) => part !== "body").join(".");
+        const msg = (item.msg ?? "Invalid value").replace(/^Value error, /, "");
+        return field ? `${field.replace(/_/g, " ")}: ${msg}` : msg;
+      })
+      .join("; ");
+  }
+  return `API Error: ${response.status} ${response.statusText}`;
 }
 
 class ApiClient {
@@ -46,7 +74,7 @@ class ApiClient {
     }
 
     if (!response.ok) {
-      throw new Error(`API Error: ${response.status} ${response.statusText}`);
+      throw new ApiError(await errorMessage(response), response.status);
     }
 
     // Handle empty responses (like 204 No Content)
@@ -56,6 +84,68 @@ class ApiClient {
     }
 
     return response.json();
+  }
+
+  /** For routes that return the data itself, not an ApiResponse envelope. */
+  private rawRequest<T>(endpoint: string, options?: RequestInit): Promise<T> {
+    return this.request<T>(endpoint, options) as unknown as Promise<T>;
+  }
+
+  // Gmail
+  async getGmailStatus(): Promise<GmailStatus> {
+    return this.rawRequest("/gmail/status");
+  }
+
+  async saveGmailClient(client_id: string, client_secret: string): Promise<void> {
+    await this.rawRequest("/gmail/client", {
+      method: "PUT",
+      body: JSON.stringify({ client_id, client_secret }),
+    });
+  }
+
+  async connectGmail(slot: GmailSlot): Promise<{ auth_url: string }> {
+    return this.rawRequest("/gmail/connect", {
+      method: "POST",
+      body: JSON.stringify({ slot }),
+    });
+  }
+
+  async exchangeGmailRedirect(redirect_url: string): Promise<{ email: string }> {
+    return this.rawRequest("/gmail/exchange", {
+      method: "POST",
+      body: JSON.stringify({ redirect_url }),
+    });
+  }
+
+  async disconnectGmail(slot: GmailSlot): Promise<void> {
+    await this.rawRequest(`/gmail/connections/${slot}`, { method: "DELETE" });
+  }
+
+  // Accounts
+  async getManagedAccounts(includeInactive = false): Promise<ManagedAccount[]> {
+    return this.rawRequest(`/accounts?include_inactive=${includeInactive}`);
+  }
+
+  async getParserKeys(): Promise<ParserKey[]> {
+    return this.rawRequest("/accounts/parser-keys");
+  }
+
+  async createAccount(account: AccountCreate): Promise<ManagedAccount> {
+    return this.rawRequest("/accounts", {
+      method: "POST",
+      body: JSON.stringify(account),
+    });
+  }
+
+  async updateAccount(id: string, changes: AccountUpdate): Promise<ManagedAccount> {
+    return this.rawRequest(`/accounts/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(changes),
+    });
+  }
+
+  async deactivateAccount(id: string): Promise<void> {
+    await this.rawRequest(`/accounts/${id}`, { method: "DELETE" });
   }
 
   // Transactions
