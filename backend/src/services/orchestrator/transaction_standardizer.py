@@ -5,6 +5,7 @@ This service standardizes transaction data from multiple CSV files into a unifie
 It handles different bank statement formats and normalizes them into a consistent schema.
 """
 
+import math
 import re
 from datetime import date, datetime
 from pathlib import Path
@@ -94,6 +95,8 @@ class TransactionStandardizer:
         
         try:
             amount = float(amount_str)
+            if not math.isfinite(amount):  # float() accepts "nan"
+                raise ValueError(amount_str)
             
             # Determine transaction type
             if is_credit or is_positive:

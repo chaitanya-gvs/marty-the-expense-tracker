@@ -27,6 +27,9 @@ class Totals:
     kind: Literal["card", "savings"]
     opening: Decimal  # card: previous balance
     closing: Decimal  # card: total amount due
+    # Everything that moved in the period; None if the statement does not say.
+    debits: Decimal | None = None
+    credits: Decimal | None = None
 
 
 class _Word(NamedTuple):
@@ -186,10 +189,10 @@ def _read_card(pages: list[list[_Line]], layout: _CardLayout) -> Totals | None:
                 return None
             opening, *parts, closing = values
             split = len(layout.subtracted)
-            change = sum(parts[split:], Decimal(0)) - sum(parts[:split], Decimal(0))
-            if not layout.balances(opening, change, closing):
+            credits, debits = sum(parts[:split], Decimal(0)), sum(parts[split:], Decimal(0))
+            if not layout.balances(opening, debits - credits, closing):
                 return None
-            summaries.add(Totals("card", opening, closing))
+            summaries.add(Totals("card", opening, closing, debits, credits))
 
     return summaries.pop() if len(summaries) == 1 else None
 
@@ -209,8 +212,10 @@ def _one_amount(line: _Line) -> Decimal | None:
     return amounts[0][1] if len(amounts) == 1 else None
 
 
-def _savings(opening: Decimal, closing: Decimal) -> Totals:
-    return Totals("savings", opening, closing)
+def _savings(opening: Decimal, closing: Decimal, withdrawals: Decimal, deposits: Decimal) -> Totals | None:
+    if opening + deposits - withdrawals != closing:
+        return None
+    return Totals("savings", opening, closing, withdrawals, deposits)
 
 
 def _read_yes_bank_savings(pages: list[list[_Line]]) -> Totals | None:
@@ -223,7 +228,7 @@ def _read_yes_bank_savings(pages: list[list[_Line]]) -> Totals | None:
     if len(amounts) != 4:
         return None
     opening, deposits, withdrawals, closing = amounts
-    return _savings(opening, closing) if opening + deposits - withdrawals == closing else None
+    return _savings(opening, closing, withdrawals, deposits)
 
 
 def _read_axis_bank_savings(pages: list[list[_Line]]) -> Totals | None:
@@ -247,30 +252,70 @@ def _read_axis_bank_savings(pages: list[list[_Line]]) -> Totals | None:
     if moved is None or opening is None or closing is None:
         return None
     withdrawals, deposits = moved
-    return _savings(opening, closing) if opening + deposits - withdrawals == closing else None
+    return _savings(opening, closing, withdrawals, deposits)
+
+
+_PAISA = Decimal("0.01")
+
+
+def _sbi_movements(table: list[_Line], opening: Decimal, closing: Decimal) -> tuple[Decimal, Decimal] | None:
+    """
+    Debits and credits added up from the transaction table, or None if unsure.
+
+    ``table`` runs from the column headers to the closing balance. Every row
+    prints the balance after it, so a row that is missed or misread breaks the
+    chain from opening to closing. The bank's own opening balance can be a paisa off.
+    """
+    credit_column = _phrases(table[0], "Credit")
+    if len(credit_column) != 1 or not _text(table[0]).endswith("Credit Debit Balance"):
+        return None
+    debits = credits = Decimal(0)
+    balance = opening
+    for line in table[1:]:
+        cells = [w.text for w in line if w.x0 >= credit_column[0].x0 - _WORD_GAP]
+        numbers = [Decimal(c.replace(",", "")) for c in cells if re.fullmatch(rf"{_NUMBER}|0", c)]
+        if not re.fullmatch(r"\d{2}-\d{2}-\d{2}", line[0].text):
+            if numbers:
+                return None  # amounts that belong to no row
+            continue  # a wrapped description
+        if len(cells) != 3 or len(numbers) != 3:
+            return None
+        credit, debit, after = numbers
+        if abs(balance + credit - debit - after) > _PAISA:
+            return None
+        credits, debits, balance = credits + credit, debits + debit, after
+    return (debits, credits) if abs(balance - closing) <= _PAISA else None
 
 
 def _read_sbi_savings(pages: list[list[_Line]]) -> Totals | None:
     """
     "Your Opening Balance on <date>: <amount>", and the same for closing.
 
-    No totals of deposits and withdrawals are printed. The check is the balance
-    in the accounts overview, which is as on the closing date.
+    The closing balance is checked against the accounts overview, which is as on
+    the closing date. No totals of deposits and withdrawals are printed, so they
+    come from the transaction table.
     """
     balance = re.compile(r"Your (Opening|Closing) Balance on \d{2}-\d{2}-\d{2}: \S+(?: (?:Cr|Dr)\.?)?", re.IGNORECASE)
-    found: dict[str, list[Decimal | None]] = {"opening": [], "closing": [], "overview": []}
-    for line in (line for lines in pages for line in lines):
-        # Empty cells of this table are printed as the word "null".
-        line = [w for w in line if w.text != "null"]
-        text = _text(line)
-        if match := balance.fullmatch(text):
-            found[match[1].lower()].append(_one_amount(line))
-        elif text.startswith("Transaction Accounts"):
-            found["overview"].append(_one_amount(line))
-    if any(len(values) != 1 or values[0] is None for values in found.values()):
+    # Empty cells of this table are printed as the word "null".
+    lines = [[w for w in line if w.text != "null"] for page in pages for line in page]
+    lines = [line for line in lines if line]
+    found: dict[str, list[int]] = {"opening": [], "closing": [], "overview": []}
+    for i, line in enumerate(lines):
+        if match := balance.fullmatch(_text(line)):
+            found[match[1].lower()].append(i)
+        elif _text(line).startswith("Transaction Accounts"):
+            found["overview"].append(i)
+    if any(len(places) != 1 for places in found.values()):
         return None
-    opening, closing, overview = (values[0] for values in found.values())
-    return _savings(opening, closing) if closing == overview else None
+    start, end = found["opening"][0], found["closing"][0]
+    opening, closing, overview = (_one_amount(lines[places[0]]) for places in found.values())
+    if opening is None or closing is None or closing != overview or start > end:
+        return None
+
+    # The column headers are the line above the opening balance.
+    table = lines[max(start - 1, 0):start] + lines[start + 1:end]
+    movements = _sbi_movements(table, opening, closing) if start else None
+    return Totals("savings", opening, closing, *(movements or (None, None)))
 
 
 _SAVINGS: dict[str, Callable[[list[list[_Line]]], Totals | None]] = {
@@ -288,7 +333,7 @@ def read_totals(pdf_path: str | Path, parser_key: str) -> Totals | None:
     try:
         with fitz.open(pdf_path) as doc:
             pages = [_page_lines(page) for page in doc]
-    except (RuntimeError, ValueError) as e:  # damaged, or still locked
+    except (fitz.mupdf.FzErrorBase, RuntimeError, ValueError) as e:  # damaged, or still locked
         logger.warning(f"Could not open a {parser_key} statement to read its totals: {type(e).__name__}")
         return None
 

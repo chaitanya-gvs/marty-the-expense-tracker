@@ -16,6 +16,10 @@ class Reconciliation:
     printed_change: Decimal | None  # closing - opening
     extracted_change: Decimal | None  # card: debits - credits; savings: credits - debits
     difference: Decimal | None  # printed - extracted
+    printed_debits: Decimal | None  # None: the statement does not say
+    printed_credits: Decimal | None
+    extracted_debits: Decimal | None
+    extracted_credits: Decimal | None
 
 
 def _amount(row: dict[str, Any]) -> Decimal | None:
@@ -23,33 +27,50 @@ def _amount(row: dict[str, Any]) -> Decimal | None:
         amount = Decimal(str(row.get("amount")))
     except InvalidOperation:
         return None
-    return amount if amount.is_finite() else None
+    return amount if amount.is_finite() and amount > 0 else None
+
+
+def _within_tolerance(printed: Decimal | None, extracted: Decimal) -> bool:
+    return printed is None or abs(printed - extracted) <= TOLERANCE
 
 
 def reconcile(rows: list[dict[str, Any]], totals: Totals | None) -> Reconciliation:
     """
     Compare standardized rows with the printed totals.
 
-    Rows with a ``_skip_reason`` are not saved, so they do not count. A row whose
-    amount or direction is unusable cannot be checked, so it is a mismatch.
-    """
-    if totals is None:
-        return Reconciliation(False, "no_totals", None, None, None)
+    Debits and credits must each agree, not only the net change, or a missing
+    purchase and a missing refund of the same amount would cancel out.
 
-    increases = "debit" if totals.kind == "card" else "credit"
-    extracted = Decimal(0)
+    Rows with a ``_skip_reason`` are not saved, so they do not count (the same
+    test as the save path). A row whose amount or direction is unusable cannot be
+    checked, so it is a mismatch.
+    """
+    counted = [row for row in rows if not row.get("_skip_reason")]
+    sides = {"debit": Decimal(0), "credit": Decimal(0)}
     usable = True
-    for row in rows:
-        # pandas may hand back a missing reason as NaN rather than None.
-        if isinstance(row.get("_skip_reason"), str):
-            continue
+    for row in counted:
         amount, direction = _amount(row), row.get("transaction_type")
-        if amount is None or direction not in ("debit", "credit"):
+        if amount is None or direction not in sides:
             usable = False
             continue
-        extracted += amount if direction == increases else -amount
+        sides[direction] += amount
+    debits, credits = sides["debit"], sides["credit"]
 
+    if totals is None:
+        return Reconciliation(False, "no_totals", None, None, None, None, None, debits, credits)
+
+    extracted = debits - credits if totals.kind == "card" else credits - debits
     printed = totals.closing - totals.opening
-    difference = printed - extracted
-    ok = usable and abs(difference) <= TOLERANCE
-    return Reconciliation(ok, "matched" if ok else "mismatch", printed, extracted, difference)
+    # With no rows, only a statement that shows nothing moved can match.
+    explained = bool(counted) or (totals.debits == 0 and totals.credits == 0)
+    ok = (
+        usable
+        and explained
+        and _within_tolerance(printed, extracted)
+        and _within_tolerance(totals.debits, debits)
+        and _within_tolerance(totals.credits, credits)
+    )
+    return Reconciliation(
+        ok, "matched" if ok else "mismatch", printed, extracted, printed - extracted,
+        totals.debits, totals.credits, debits, credits,
+    )
