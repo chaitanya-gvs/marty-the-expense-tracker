@@ -76,7 +76,8 @@ docker compose exec backend python scripts/check_provider.py --provider PROVIDER
 `--model` out for LandingAI. `--banks a,b` limits the accounts, and `--months`
 sets how far back to look (6).
 
-Each line shows the account, statement date, result, rows, printed minus
+An account without a statement in those months is listed as not tested. Each other
+line shows the account, statement date, result, rows, printed minus
 extracted totals, cost and running total. `matched` is what you want.
 
 The cap: a call is not started if the amount spent plus the largest cost seen so
@@ -98,7 +99,47 @@ extracted again by itself.
 - **Accept anyway** saves the rows as they are. Rows missing a date, description
   or amount are not saved. It is not offered when no row can be used.
 
+A reply that was paid for but holds no usable rows (cut off, or not a table) is
+held too, so that it is not paid for again on every run. It can only be extracted
+again. If the provider could not be reached or refused the request, nothing is
+held and the next run tries again.
+
+A statement that an older version extracted but had not saved yet is checked the
+same way on the next run, without a new extraction. That needs its stored PDF. If
+the PDF cannot be downloaded, the statement is not saved and the run says why.
+
 ## Rolling back to an older version
 
-Older code does not know `held`: it would extract those statements again and save
-them without the check. **Resolve every held statement before rolling back.**
+The older version cannot start against the upgraded database, so the database is
+downgraded first, with the **new** version's code. Run everything from the
+repository root. With the development setup, leave out
+`-f docker-compose.yml -f docker-compose.prod.yml`.
+
+The downgrade **deletes the model keys and endpoint saved in the app** (keys in
+`.env` stay) **and every recorded check**: the totals compared, the provider,
+model and cost, and which statements were held.
+
+1. Resolve every held statement on the **Review** page. Older code does not know
+   `held`: it would extract those statements again and save them without the check.
+2. Back up the database, for example with `make backup` in production.
+3. Stop the backend:
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml stop backend
+   ```
+
+4. Still on the new version, downgrade the database. Do not check out or build the
+   older one before this:
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm backend alembic downgrade q2r3s4t5u6v7
+   ```
+
+5. Check out the older version, then build and start it:
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+   ```
+
+Do not start the new version's backend between steps 4 and 5: it upgrades the
+database again when it starts.
