@@ -513,3 +513,65 @@ export interface GmailStatus {
   redirect_uri: string;
   connections: GmailConnection[];
 }
+
+/** Providers that take an API key and a model name. */
+export type ModelProvider = "openai" | "anthropic" | "gemini" | "custom";
+
+/** LandingAI only extracts statements and has no model to choose. */
+export type ConnectionProvider = ModelProvider | "landingai";
+
+export type ModelTask = "statement_extraction";
+
+/** Mirrors the backend's ConnectionOut. No key is ever returned. */
+export interface ModelConnection {
+  set: boolean;
+  last4: string | null;
+  source: "app" | "env" | null;
+}
+
+export interface CustomModelConnection extends ModelConnection {
+  key_set: boolean;
+  base_url: string | null;
+  model: string | null;
+}
+
+export interface ModelChoice {
+  provider: ConnectionProvider;
+  model: string | null;
+}
+
+/** What a task would use now; `error` says why there is nothing. */
+export interface ResolvedModel {
+  configured: boolean;
+  provider: ConnectionProvider | null;
+  model: string | null;
+  error: string | null;
+}
+
+export interface ModelSettings {
+  connections: Record<Exclude<ConnectionProvider, "custom">, ModelConnection> & {
+    custom: CustomModelConnection;
+  };
+  default: ModelChoice | null;
+  tasks: Record<ModelTask, ModelChoice | null>;
+  resolved: Record<ModelTask, ResolvedModel>;
+}
+
+export interface ModelConnectionInput {
+  /** Left out, a custom endpoint keeps its key while its URL is unchanged; null clears it. */
+  api_key?: string | null;
+  base_url?: string;
+  model?: string;
+}
+
+export interface ModelTestResult {
+  provider: ConnectionProvider;
+  model: string | null;
+  /** False for LandingAI, which has nothing to check. */
+  checked: boolean;
+  answers: boolean | null;
+  structured: boolean | null;
+  reads_pdf: boolean | null;
+  reads_images: boolean | null;
+  error: string | null;
+}
