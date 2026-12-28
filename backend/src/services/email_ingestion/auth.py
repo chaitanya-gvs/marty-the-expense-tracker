@@ -1,13 +1,17 @@
 from __future__ import annotations
 
-import json
 import os
-from pathlib import Path
 
 from google_auth_oauthlib.flow import Flow
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 
+from src.services.email_ingestion.credential_store import (
+    AUTH_URI,
+    GMAIL_SCOPES,
+    TOKEN_URI,
+    credential_store,
+)
 from src.utils.logger import get_logger
 from src.utils.settings import get_settings
 
@@ -21,49 +25,22 @@ class EmailAuthHandler:
         self.client_config = self._load_client_config()
 
     def _load_client_config(self) -> dict:
-        """Load client configuration from JSON file or environment variables"""
-        # Determine which account credentials to use
-        if self.account_id == "secondary":
-            client_secret_file = self.settings.GOOGLE_CLIENT_SECRET_FILE_2
-            client_id = self.settings.GOOGLE_CLIENT_ID_2
-            client_secret = self.settings.GOOGLE_CLIENT_SECRET_2
-        else:  # primary account
-            client_secret_file = self.settings.GOOGLE_CLIENT_SECRET_FILE
-            client_id = self.settings.GOOGLE_CLIENT_ID
-            client_secret = self.settings.GOOGLE_CLIENT_SECRET
-        
-        # Try to load from JSON file first
-        if client_secret_file:
-            json_path = Path(client_secret_file)
-            if json_path.exists():
-                try:
-                    with open(json_path, 'r') as f:
-                        client_config = json.load(f)
-                    logger.info(f"Loaded Gmail credentials for {self.account_id} account from {json_path}")
-                    return client_config
-                except Exception as e:
-                    logger.warning(f"Failed to load JSON file {json_path}: {e}")
-        
-        # Fallback to environment variables
-        if client_id and client_secret:
-            logger.info(f"Using Gmail credentials for {self.account_id} account from environment variables")
-            return {
-                "web": {
-                    "client_id": client_id,
-                    "client_secret": client_secret,
-                    "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-                    "token_uri": "https://oauth2.googleapis.com/token",
-                    "redirect_uris": [self.settings.GOOGLE_REDIRECT_URI],
-                    "scopes": [
-                        "https://www.googleapis.com/auth/gmail.readonly",
-                        "https://www.googleapis.com/auth/gmail.modify"
-                    ]
-                }
-            }
-        
-        # No credentials found
-        logger.warning(f"No credentials found for {self.account_id} account")
-        return {}
+        """The slot's .env client, else the one saved from the app."""
+        client = credential_store.env_client(self.account_id)
+        if client:
+            config = {"web": {
+                "client_id": client[0],
+                "client_secret": client[1],
+                "auth_uri": AUTH_URI,
+                "token_uri": TOKEN_URI,
+            }}
+        else:
+            config = credential_store.client_config()
+        if not config:
+            logger.warning(f"No credentials found for {self.account_id} account")
+            return {}
+        config["web"]["redirect_uris"] = [self.settings.GOOGLE_REDIRECT_URI]
+        return config
 
     def get_authorization_url(self) -> str:
         """Generate authorization URL for Gmail OAuth"""
@@ -78,16 +55,12 @@ class EmailAuthHandler:
             
             flow = Flow.from_client_config(
                 self.client_config,
-                scopes=web_config.get("scopes", [
-                    "https://www.googleapis.com/auth/gmail.readonly",
-                    "https://www.googleapis.com/auth/gmail.modify"
-                ])
+                scopes=GMAIL_SCOPES
             )
             flow.redirect_uri = self.settings.GOOGLE_REDIRECT_URI
             
             authorization_url, state = flow.authorization_url(
                 access_type='offline',
-                include_granted_scopes='true',
                 prompt='consent'
             )
             
@@ -102,7 +75,7 @@ class EmailAuthHandler:
         try:
             flow = Flow.from_client_config(
                 self.client_config,
-                scopes=self.client_config["web"]["scopes"]
+                scopes=GMAIL_SCOPES
             )
             flow.redirect_uri = self.settings.GOOGLE_REDIRECT_URI
             
@@ -129,19 +102,13 @@ class EmailAuthHandler:
     def refresh_access_token(self, refresh_token: str) -> dict:
         """Refresh access token using refresh token"""
         try:
-            # Get client credentials for the account
-            if self.account_id == "secondary":
-                client_id = self.settings.GOOGLE_CLIENT_ID_2
-                client_secret = self.settings.GOOGLE_CLIENT_SECRET_2
-            else:
-                client_id = self.settings.GOOGLE_CLIENT_ID
-                client_secret = self.settings.GOOGLE_CLIENT_SECRET
+            web_config = self.client_config.get("web", {})
             
             credentials = Credentials(
                 None,
                 refresh_token=refresh_token,
-                client_id=client_id,
-                client_secret=client_secret,
+                client_id=web_config.get("client_id"),
+                client_secret=web_config.get("client_secret"),
                 token_uri="https://oauth2.googleapis.com/token"
             )
             
@@ -166,19 +133,13 @@ class EmailAuthHandler:
     def validate_credentials(self, access_token: str, refresh_token: str) -> bool:
         """Validate if the credentials are still valid"""
         try:
-            # Get client credentials for the account
-            if self.account_id == "secondary":
-                client_id = self.settings.GOOGLE_CLIENT_ID_2
-                client_secret = self.settings.GOOGLE_CLIENT_SECRET_2
-            else:
-                client_id = self.settings.GOOGLE_CLIENT_ID
-                client_secret = self.settings.GOOGLE_CLIENT_SECRET
+            web_config = self.client_config.get("web", {})
             
             credentials = Credentials(
                 token=access_token,
                 refresh_token=refresh_token,
-                client_id=client_id,
-                client_secret=client_secret,
+                client_id=web_config.get("client_id"),
+                client_secret=web_config.get("client_secret"),
                 token_uri="https://oauth2.googleapis.com/token"
             )
             

@@ -19,6 +19,7 @@ get_settings()  # initialise settings / load .env files
 
 # noqa: E402 - all module imports must come after path and settings setup
 from src.services.email_ingestion.client import EmailClient  # noqa: E402
+from src.services.email_ingestion.credential_store import credential_store  # noqa: E402
 from src.services.statement_processor.pdf_unlocker import PDFUnlocker  # noqa: E402
 from src.services.statement_processor.document_extractor import DocumentExtractor  # noqa: E402
 from src.utils.password_manager import get_password_manager  # noqa: E402
@@ -185,6 +186,7 @@ def compare(pdf_rows: list[dict], db_rows: list[dict]):
 
 
 async def main():
+    await credential_store.load()
     locked_pdf = download_statement()
     if not locked_pdf:
         sys.exit(1)

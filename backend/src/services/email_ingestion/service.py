@@ -5,9 +5,9 @@ from datetime import datetime
 from typing import List, Dict, Any, Optional
 
 from src.services.email_ingestion.client import EmailClient
+from src.services.email_ingestion.credential_store import credential_store
 from src.services.llm_parser.parser import LLMExpenseParser
 from src.utils.logger import get_logger
-from src.utils.settings import get_settings
 
 try:
     from src.services.ocr_engine.engine import OCREngine
@@ -279,8 +279,7 @@ class EmailIngestionService:
             available_accounts = ["primary"]
             
             # Check if secondary account is configured
-            settings = get_settings()
-            if settings.GOOGLE_REFRESH_TOKEN_2:
+            if credential_store.is_connected("secondary"):
                 available_accounts.append("secondary")
             
             logger.info(f"Found {len(available_accounts)} configured accounts: {available_accounts}")

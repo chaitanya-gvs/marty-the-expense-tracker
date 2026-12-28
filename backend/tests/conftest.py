@@ -43,18 +43,20 @@ async def scratch_db():
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _no_password_encryption_on_app_startup():
+def _no_credential_access_on_app_startup():
     """
     Tests that start the app (``with TestClient(app)``) must not rewrite
     passwords in whatever database the settings point at: run without the
     DB_* overrides, that is the real one, and the key would be a local one the
-    real backend does not have.
+    real backend does not have. Nor should they read its Gmail credentials.
     """
     from src.services.accounts import passwords
+    from src.services.email_ingestion import credential_store
 
     async def skip():
         return None
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(passwords, "prepare_statement_passwords", skip)
+        patch.setattr(credential_store, "load_on_startup", skip)
         yield

@@ -18,9 +18,9 @@ from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
 from src.services.database_manager.connection import get_session_factory
 from src.services.database_manager.operations import CategoryOperations, SuggestionOperations, TagOperations, TransactionOperations
 from src.services.email_ingestion.client import EmailClient
+from src.services.email_ingestion.credential_store import credential_store
 from src.utils.db_utils import handle_database_operation
 from src.utils.logger import get_logger
-from src.utils.settings import get_settings
 from src.utils.transaction_utils import _convert_db_tag_to_response, _convert_db_transaction_to_response
 
 logger = get_logger(__name__)
@@ -922,8 +922,7 @@ async def search_transaction_emails(
 
         # Search secondary account if configured
         try:
-            settings = get_settings()
-            if settings.GOOGLE_REFRESH_TOKEN_2:
+            if credential_store.is_connected("secondary"):
                 logger.info("Searching secondary Gmail account")
                 secondary_client = EmailClient(account_id="secondary")
                 secondary_emails = secondary_client.search_emails_for_transaction(
@@ -988,8 +987,7 @@ async def get_email_details(transaction_id: str, message_id: str):
 
             # Try secondary account
             try:
-                settings = get_settings()
-                if settings.GOOGLE_REFRESH_TOKEN_2:
+                if credential_store.is_connected("secondary"):
                     secondary_client = EmailClient(account_id="secondary")
                     email_content = secondary_client.get_email_content(message_id)
                     logger.info("Email message_id=%s found in secondary account", message_id)

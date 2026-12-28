@@ -11,15 +11,14 @@ This module provides comprehensive token management to minimize Gmail authentica
 
 import time
 from datetime import datetime
-from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from google.auth.exceptions import RefreshError
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 
+from src.services.email_ingestion.credential_store import GMAIL_SCOPES, TOKEN_URI, credential_store
 from src.utils.logger import get_logger
-from src.utils.settings import get_settings
 
 logger = get_logger(__name__)
 
@@ -29,23 +28,16 @@ class TokenManager:
     
     def __init__(self, account_id: str = "primary"):
         self.account_id = account_id
-        self.settings = get_settings()
         self.token_cache = {}
         self.last_refresh_time = {}
         self.refresh_threshold = 300  # Refresh 5 minutes before expiration
         
-    def _get_token_info(self) -> Tuple[str, str, str]:
+    def _get_token_info(self) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         """Get token information for the account"""
-        if self.account_id == "secondary":
-            refresh_token = self.settings.GOOGLE_REFRESH_TOKEN_2
-            client_id = self.settings.GOOGLE_CLIENT_ID_2
-            client_secret = self.settings.GOOGLE_CLIENT_SECRET_2
-        else:
-            refresh_token = self.settings.GOOGLE_REFRESH_TOKEN
-            client_id = self.settings.GOOGLE_CLIENT_ID
-            client_secret = self.settings.GOOGLE_CLIENT_SECRET
-            
-        return refresh_token, client_id, client_secret
+        stored = credential_store.get(self.account_id)
+        if stored is None:
+            return None, None, None
+        return stored.refresh_token, stored.client_id, stored.client_secret
     
     def _create_credentials(self, access_token: Optional[str] = None) -> Credentials:
         """Create credentials object"""
@@ -56,15 +48,23 @@ class TokenManager:
             refresh_token=refresh_token,
             client_id=client_id,
             client_secret=client_secret,
-            token_uri="https://oauth2.googleapis.com/token",
-            scopes=[
-                "https://www.googleapis.com/auth/gmail.readonly",
-                "https://www.googleapis.com/auth/gmail.modify"
-            ]
+            token_uri=TOKEN_URI,
+            scopes=GMAIL_SCOPES,
+        )
+    
+    def _record_refresh_error(self, credentials: Credentials, error: RefreshError) -> None:
+        """Flag the connection if Google rejected the token that is still current."""
+        stored = credential_store.get(self.account_id)
+        if error.retryable or stored is None or stored.refresh_token != credentials.refresh_token:
+            return
+        credential_store.mark_needs_reconnect(
+            self.account_id, str(error.args[0] if error.args else error)
         )
     
     def _is_token_expired(self, credentials: Credentials) -> bool:
-        """Check if token is expired or will expire soon"""
+        """Check if token is missing, expired or will expire soon"""
+        if not credentials.token:
+            return True
         if not credentials.expired:
             # Check if token will expire within the threshold
             if credentials.expiry:
@@ -83,7 +83,8 @@ class TokenManager:
                 logger.info(f"Token refreshed successfully for {self.account_id} account")
                 return True
             return True
-        except RefreshError:
+        except RefreshError as e:
+            self._record_refresh_error(credentials, e)
             logger.error(f"Failed to refresh token for {self.account_id}", exc_info=True)
             return False
         except Exception:
@@ -132,6 +133,7 @@ class TokenManager:
                     "needs_reauth": False
                 }
             except RefreshError as e:
+                self._record_refresh_error(credentials, e)
                 return {
                     "status": "expired",
                     "message": f"Token refresh failed: {e}",
@@ -162,57 +164,6 @@ class TokenManager:
             return f"❌ {self.account_id.title()} account: Token expired - needs re-authentication"
         else:
             return f"⚠️ {self.account_id.title()} account: {health['message']}"
-    
-    def save_refreshed_tokens(self, credentials: Credentials) -> bool:
-        """Save refreshed tokens to environment file"""
-        try:
-            refresh_token, client_id, client_secret = self._get_token_info()
-            
-            # Update the environment file with new tokens
-            env_file_path = Path("configs/secrets/.env")
-            
-            if not env_file_path.exists():
-                logger.error("Environment file not found")
-                return False
-            
-            # Read existing content
-            with open(env_file_path, 'r') as f:
-                lines = f.readlines()
-            
-            # Update token lines
-            token_updates = {
-                f"GOOGLE_REFRESH_TOKEN{'2' if self.account_id == 'secondary' else ''}": credentials.refresh_token or refresh_token,
-                f"GOOGLE_CLIENT_ID{'2' if self.account_id == 'secondary' else ''}": credentials.client_id or client_id,
-                f"GOOGLE_CLIENT_SECRET{'2' if self.account_id == 'secondary' else ''}": credentials.client_secret or client_secret
-            }
-            
-            updated_lines = []
-            updated_keys = set()
-            
-            for line in lines:
-                key = line.split('=')[0] if '=' in line else None
-                if key in token_updates:
-                    updated_lines.append(f"{key}={token_updates[key]}\n")
-                    updated_keys.add(key)
-                else:
-                    updated_lines.append(line)
-            
-            # Add any missing keys
-            for key, value in token_updates.items():
-                if key not in updated_keys:
-                    updated_lines.append(f"{key}={value}\n")
-            
-            # Write back to file
-            with open(env_file_path, 'w') as f:
-                f.writelines(updated_lines)
-            
-            logger.info(f"Successfully saved refreshed tokens for {self.account_id} account")
-            return True
-            
-        except Exception:
-            logger.error(f"Error saving refreshed tokens for {self.account_id}", exc_info=True)
-            return False
-
 
 class TokenHealthMonitor:
     """Monitor token health across all accounts"""
@@ -229,8 +180,7 @@ class TokenHealthMonitor:
         results["primary"] = self.primary_manager.validate_token_health()
         
         # Check secondary account if configured
-        settings = get_settings()
-        if settings.GOOGLE_REFRESH_TOKEN_2:
+        if credential_store.is_connected("secondary"):
             results["secondary"] = self.secondary_manager.validate_token_health()
         
         return results

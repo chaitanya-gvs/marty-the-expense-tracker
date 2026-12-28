@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from src.services.database_manager.operations import AccountOperations
+from src.services.email_ingestion.credential_store import encrypted_samples
 from src.utils.logger import get_logger
 from src.utils.secret_box import decrypt, ensure_key
 
@@ -12,12 +13,16 @@ async def prepare_statement_passwords() -> None:
     """
     Check the encryption key, then encrypt any password still in plaintext.
 
-    Raises SecretKeyError, before writing anything, if encrypted passwords
-    exist and the key is missing or is not the one that encrypted them.
+    Raises SecretKeyError, before writing anything, if any encrypted secret
+    (statement password, Gmail token or client secret) exists and the key is
+    missing or is not the one that encrypted it.
     """
-    sample = await AccountOperations.get_encrypted_password_sample()
-    ensure_key(has_ciphertext=sample is not None)
-    if sample is not None:
+    samples = await encrypted_samples()
+    password_sample = await AccountOperations.get_encrypted_password_sample()
+    if password_sample is not None:
+        samples.append(password_sample)
+    ensure_key(has_ciphertext=bool(samples))
+    for sample in samples:
         decrypt(sample)
     count = await AccountOperations.encrypt_plaintext_passwords()
     if count:

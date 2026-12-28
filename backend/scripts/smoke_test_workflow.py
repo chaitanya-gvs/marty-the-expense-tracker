@@ -176,6 +176,7 @@ async def run_workflow(include_splitwise: bool, email_since: Optional[datetime],
         print(f"  Email window: {email_since.date() if email_since else 'watermark'} → {email_until.date() if email_until else 'today'}")
     print(_HDR)
 
+    from src.services.email_ingestion.credential_store import credential_store  # noqa: E402
     from src.services.orchestrator.statement_workflow import StatementWorkflow  # noqa: E402
 
     events: list[dict] = []
@@ -188,6 +189,7 @@ async def run_workflow(include_splitwise: bool, email_since: Optional[datetime],
         icon  = {"success": "✅", "warning": "⚠️ ", "error": "❌"}.get(level, "ℹ️ ")
         print(f"  {icon} [{step}] {msg}")
 
+    await credential_store.load()
     workflow = StatementWorkflow(event_callback=callback)
     result = await workflow.run_complete_workflow(
         resume_from_standardization=True,  # read existing GCS CSVs; skip download/OCR

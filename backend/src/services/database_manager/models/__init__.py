@@ -3,8 +3,10 @@ Database models package for expense tracker
 """
 
 from .account import Account
+from .app_setting import AppSetting
 from .budget import Budget, BudgetOverride
 from .category import Category
+from .gmail_connection import GmailConnection
 from .participant import Participant
 from .review_queue import ReviewQueue
 from .statement_processing_log import StatementProcessingLog
@@ -14,9 +16,11 @@ from .transaction_tag import TransactionTag
 
 __all__ = [
     "Account",
+    "AppSetting",
     "Budget",
     "BudgetOverride",
     "Category",
+    "GmailConnection",
     "Participant",
     "ReviewQueue",
     "StatementProcessingLog",

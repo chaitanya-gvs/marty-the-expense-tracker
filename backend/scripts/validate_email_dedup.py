@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.services.email_ingestion.client import EmailClient
+from src.services.email_ingestion.credential_store import credential_store  # noqa: E402
 from src.services.email_ingestion.parsers import parser_registry
 from src.services.email_ingestion.parsers.base import BaseAlertParser
 from src.services.database_manager.operations.account_operations import AccountOperations
@@ -51,6 +52,7 @@ def _should_skip(subject: str, body: str, parser_key: str) -> bool:
 
 
 async def validate(date_from: date, date_to: date, account_filter: str | None):
+    await credential_store.load()
     accounts = await AccountOperations.get_all_accounts()
     alert_accounts = [
         a for a in accounts

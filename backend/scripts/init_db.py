@@ -35,7 +35,9 @@ def create_schema() -> None:
     from src.services.database_manager.connection import Base
     from src.services.database_manager.models import (  # noqa: F401 — imports register models on Base
         Account,
+        AppSetting,
         Category,
+        GmailConnection,
         StatementProcessingLog,
         Tag,
         Transaction,
