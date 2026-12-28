@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from src.services.database_manager.operations import StatementLogOperations
+from src.services.statement_processor.empty_statement import is_empty_statement
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -150,6 +151,10 @@ class StatementExtractorHelper:
                             extra=self.log_extra(),
                         )
 
+            # Nothing to extract: record it as done without paying for extraction.
+            if is_empty_statement(unlocked_path, parser_key):
+                return await self._record_empty_statement(log_key, normalized_filename, account_nickname, job_id)
+
             # Extract data from unlocked PDF
             self.emit(
                 "extraction_started", "extraction",
@@ -265,3 +270,21 @@ class StatementExtractorHelper:
                         extra=self.log_extra(),
                     )
             return None
+
+    async def _record_empty_statement(
+        self, log_key: str, normalized_filename: str, account_nickname: str, job_id: Optional[str]
+    ) -> Dict[str, Any]:
+        """Mark a statement with no transactions as fully processed."""
+        logger.info(f"No transactions in {normalized_filename} — marking it processed", extra=self.log_extra())
+        self.emit(
+            "extraction_complete", "extraction",
+            f"No transactions in {normalized_filename}",
+            level="success",
+            data={"filename": normalized_filename, "account": account_nickname, "row_count": 0},
+        )
+        # db_inserted with a zero count: there is nothing left to do for this statement.
+        if not await StatementLogOperations.update_status(
+            log_key, "db_inserted", transaction_count=0, db_inserted_count=0, job_id=job_id
+        ):
+            logger.warning(f"Failed to mark empty statement {log_key} as processed", extra=self.log_extra())
+        return {"success": True, "empty": True, "extraction_schema": "empty"}

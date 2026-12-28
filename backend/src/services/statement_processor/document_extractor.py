@@ -58,8 +58,7 @@ class DocumentExtractor:
         LandingAI's extract model is non-deterministic about output format — it
         returns HTML (<table>…</table>) on some runs and markdown pipe tables on
         others.  This method detects which format was returned and delegates to
-        the appropriate parser, falling back to the other if the first attempt
-        produces an empty result.
+        the appropriate parser; unparseable HTML is retried as markdown.
 
         Args:
             table_data: Table string from LandingAI extraction (HTML or markdown)
@@ -81,9 +80,6 @@ class DocumentExtractor:
         else:
             logger.info("LandingAI returned markdown table — parsing pipe-table format")
             df = self._parse_markdown_table(table_data)
-            if df.empty:
-                logger.warning("Markdown parse produced empty DataFrame, retrying as HTML")
-                df = self._parse_html_table(table_data)
 
         return df
 

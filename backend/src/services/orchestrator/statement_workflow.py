@@ -852,6 +852,35 @@ class StatementWorkflow:
             logger.error("Error checking unlocked PDF in GCS", exc_info=True, extra=self._log_extra())
             return None
 
+    async def _advance_statement_dates(self, outcomes: List[Tuple[Dict[str, Any], bool]]) -> None:
+        """Move each account's last_statement_date to its latest finished month.
+
+        The retrieval window starts from this date, so it never moves to or past
+        a month whose statement is still unfinished.
+        """
+        done: Dict[str, List[date]] = {}
+        unfinished: Dict[str, List[date]] = {}
+        for statement_data, finished in outcomes:
+            try:
+                stmt_month = self._get_previous_month_folder(statement_data["email_date"])
+                year_num, month_num = int(stmt_month[:4]), int(stmt_month[5:])
+                last_day = date(year_num, month_num, calendar.monthrange(year_num, month_num)[1])
+                (done if finished else unfinished).setdefault(statement_data["account_id"], []).append(last_day)
+            except Exception as e:
+                logger.warning(f"Failed to date statement from {statement_data.get('sender_email')}: {e}", extra=self._log_extra())
+
+        for account_id, days in done.items():
+            limit = min(unfinished.get(account_id, []), default=date.max)
+            reached = max((d for d in days if d < limit), default=None)
+            if reached is None:
+                continue
+            try:
+                await AccountOperations.update_last_statement_date(account_id, reached)
+                await AccountOperations.update_last_processed_at(account_id)
+                logger.info(f"Updated account {account_id}: last_statement_date={reached.isoformat()}", extra=self._log_extra())
+            except Exception as e:
+                logger.warning(f"Failed to update account dates for {account_id}: {e}", extra=self._log_extra())
+
     async def _process_statement_extraction(self, statement_data: Dict[str, Any], override: bool = False) -> Optional[Dict[str, Any]]:
         """Delegate to StatementExtractorHelper."""
         return await self._extractor_helper.process(
@@ -1219,10 +1248,15 @@ class StatementWorkflow:
                                 workflow_results["total_statements_downloaded"] += len(statements)
 
                                 # Process each statement
+                                outcomes: List[Tuple[Dict[str, Any], bool]] = []
                                 for statement_data in statements:
                                     try:
                                         # Extract data from statement
                                         extraction_result = await self._process_statement_extraction(statement_data, override=override)
+                                        # Finished: nothing to read, already done, or its CSV reached GCS.
+                                        outcomes.append((statement_data, bool(extraction_result) and any(
+                                            extraction_result.get(k) for k in ("empty", "skipped", "csv_cloud_path")
+                                        )))
                                         if extraction_result:
                                             workflow_results["total_statements_processed"] += 1
 
@@ -1252,29 +1286,16 @@ class StatementWorkflow:
                                                 "extraction_skipped": extraction_result.get("skipped", False),
                                                 "standardization_success": len(standardized_data) > 0 if standardized_data else False
                                             })
-
-                                            # Update last_statement_date and last_processed_at for this account
-                                            try:
-                                                stmt_month = self._get_previous_month_folder(statement_data["email_date"])
-                                                year_num = int(stmt_month[:4])
-                                                month_num = int(stmt_month[5:])
-                                                last_day = calendar.monthrange(year_num, month_num)[1]
-                                                last_day_date = date(year_num, month_num, last_day)
-                                                await AccountOperations.update_last_statement_date(statement_data["account_id"], last_day_date)
-                                                await AccountOperations.update_last_processed_at(statement_data["account_id"])
-                                                logger.info(
-                                                    f"Updated account {statement_data['account_nickname']}: "
-                                                    f"last_statement_date={last_day_date.isoformat()}"
-                                                )
-                                            except Exception as e:
-                                                logger.warning(f"Failed to update account dates for {statement_data['sender_email']}: {e}", extra=self._log_extra())
                                         else:
                                             workflow_results["errors"].append(f"Failed to extract data from {statement_data['normalized_filename']}")
 
                                     except Exception as e:
+                                        outcomes.append((statement_data, False))
                                         error_msg = f"Error processing statement {statement_data.get('normalized_filename', 'unknown')}: {e}"
                                         logger.error(error_msg, exc_info=True, extra=self._log_extra())
                                         workflow_results["errors"].append(error_msg)
+
+                                await self._advance_statement_dates(outcomes)
 
                             except Exception as e:
                                 error_msg = f"Error processing sender {sender_email}: {e}"
