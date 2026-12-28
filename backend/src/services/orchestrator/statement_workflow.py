@@ -40,6 +40,7 @@ from src.services.splitwise_processor.service import SplitwiseService
 from src.utils.logger import get_logger
 from src.utils.password_manager import BankPasswordManager
 from src.utils.settings import get_settings
+from src.services.statement_processor import pending_csv
 from .statement_extractor_helper import StatementExtractorHelper
 from .splitwise_processor_helper import SplitwiseProcessorHelper
 from .data_standardizer_helper import DataStandardizerHelper
@@ -881,6 +882,16 @@ class StatementWorkflow:
             except Exception as e:
                 logger.warning(f"Failed to update account dates for {account_id}: {e}", extra=self._log_extra())
 
+    async def _upload_kept_csvs(self) -> None:
+        """Upload CSVs an earlier run extracted but could not store, so this run inserts them."""
+        for path in pending_csv.find():
+            if await pending_csv.upload(self.cloud_storage, path, job_id=self.job_id):
+                self._emit(
+                    "gcs_uploaded", "gcs_upload",
+                    f"Uploaded previously extracted CSV {path.name}",
+                    level="success", data={"filename": path.name},
+                )
+
     async def _process_statement_extraction(self, statement_data: Dict[str, Any], override: bool = False) -> Optional[Dict[str, Any]]:
         """Delegate to StatementExtractorHelper."""
         return await self._extractor_helper.process(
@@ -1009,7 +1020,7 @@ class StatementWorkflow:
             try:
                 log_key = csv_file_path.stem.replace("_extracted", "")
                 await StatementLogOperations.update_status(
-                    log_key, "csv_stored",
+                    log_key, "csv_stored" if extraction_result.get("csv_cloud_path") else "csv_extracted",
                     transaction_count=len(df),
                     job_id=self.job_id,
                 )
@@ -1162,6 +1173,8 @@ class StatementWorkflow:
 
             # Steps 2-4: Statement download + extraction
             if include_statement:
+                await self._upload_kept_csvs()
+
                 # Step 2: Get all statement senders
                 logger.info("📋 Step 2: Getting all statement senders", extra=self._log_extra())
                 statement_senders_raw = await AccountOperations.get_all_statement_senders()

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from src.services.database_manager.operations import StatementLogOperations
+from src.services.statement_processor import pending_csv
 from src.services.statement_processor.empty_statement import is_empty_statement
 from src.utils.logger import get_logger
 
@@ -44,6 +45,8 @@ class StatementExtractorHelper:
         """
         Process statement for data extraction and unlock PDF.
 
+        A CSV kept from a failed upload is uploaded instead of extracting again.
+
         3-tier skip logic (applied when override=False):
           Tier 1 — CSV already in GCS?       → skip everything
           Tier 2 — Unlocked PDF already in GCS? → download it, skip local unlock, run extraction
@@ -63,6 +66,10 @@ class StatementExtractorHelper:
             unlocked_path = None
 
             if not override:
+                kept = pending_csv.find(log_key)
+                if kept:
+                    return await self._upload_kept_csv(kept[-1], normalized_filename, account_nickname, job_id)
+
                 # Tier 1: CSV already extracted? Check DB first, fall back to GCS scan.
                 already_extracted = await StatementLogOperations.check_already_extracted(log_key)
                 if not already_extracted:
@@ -204,6 +211,11 @@ class StatementExtractorHelper:
                 # pdf_unlocked so the next run knows to retry extraction.
                 csv_cloud_path = extraction_result.get("csv_cloud_path")
                 saved_path = extraction_result.get("saved_path")
+                if csv_cloud_path:
+                    pending_csv.discard(log_key)
+                elif saved_path:
+                    self._keep_csv(saved_path, extraction_result.get("csv_intended_cloud_path"), normalized_filename)
+
                 if csv_cloud_path or saved_path:
                     try:
                         csv_status = "csv_stored" if csv_cloud_path else "csv_extracted"
@@ -270,6 +282,43 @@ class StatementExtractorHelper:
                         extra=self.log_extra(),
                     )
             return None
+
+    def _keep_csv(self, saved_path: str, cloud_path: Optional[str], normalized_filename: str) -> None:
+        """Hold on to a CSV that did not upload. Without a copy, the next run extracts again."""
+        try:
+            pending_csv.keep(saved_path, cloud_path)
+            message = f"Could not upload the CSV for {normalized_filename}; the next run will retry the upload"
+        except Exception:
+            logger.warning(f"Failed to keep CSV for {normalized_filename}", exc_info=True, extra=self.log_extra())
+            message = f"Could not upload the CSV for {normalized_filename}; the next run will extract it again"
+        self.emit(
+            "gcs_upload_failed", "gcs_upload", message,
+            level="warning", data={"filename": normalized_filename},
+        )
+
+    async def _upload_kept_csv(
+        self, path: Path, normalized_filename: str, account_nickname: str, job_id: Optional[str]
+    ) -> Optional[Dict[str, Any]]:
+        cloud_path = await pending_csv.upload(self.cloud_storage, path, job_id=job_id)
+        if not cloud_path:
+            self.emit(
+                "gcs_upload_failed", "gcs_upload",
+                f"Still could not upload the CSV for {normalized_filename}",
+                level="error", data={"filename": normalized_filename},
+            )
+            return None
+        self.emit(
+            "extraction_skipped", "extraction",
+            f"Uploaded the CSV already extracted from {normalized_filename}",
+            level="success", data={"filename": normalized_filename, "account": account_nickname},
+        )
+        return {
+            "success": True,
+            "skipped": True,
+            "reason": "Uploaded previously extracted CSV",
+            "extraction_schema": "skipped",
+            "csv_cloud_path": cloud_path,
+        }
 
     async def _record_empty_statement(
         self, log_key: str, normalized_filename: str, account_nickname: str, job_id: Optional[str]

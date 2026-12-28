@@ -286,6 +286,9 @@ class DocumentExtractor:
                     logger.info(f"Saved CSV table to: {csv_file}")
                     
                     # Upload CSV to GCS bucket
+                    extraction_result["csv_intended_cloud_path"] = (
+                        f"{self._get_previous_month_folder(email_date)}/extracted_data/{csv_filename}"
+                    )
                     csv_cloud_path = self._upload_csv_to_gcs(csv_file, account_slug, pdf_path, email_date)
                     if csv_cloud_path:
                         logger.info(f"☁️ Uploaded CSV to GCS: {csv_cloud_path}")

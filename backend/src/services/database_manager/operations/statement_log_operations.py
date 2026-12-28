@@ -259,13 +259,14 @@ class StatementLogOperations:
 
     @staticmethod
     async def check_already_extracted(normalized_filename: str) -> bool:
-        """Return True if the statement has already reached csv_extracted or beyond."""
+        """Return True if the statement needs no further extraction: its CSV is in cloud
+        storage, or its transactions are already in the database."""
         session_factory = get_session_factory()
         async with session_factory() as session:
             try:
                 result = await session.execute(
                     text("""
-                        SELECT status FROM statement_processing_log
+                        SELECT status, csv_cloud_path FROM statement_processing_log
                         WHERE normalized_filename = :normalized_filename
                     """),
                     {"normalized_filename": normalized_filename},
@@ -273,7 +274,9 @@ class StatementLogOperations:
                 row = result.fetchone()
                 if row is None:
                     return False
-                return row.status in ("csv_extracted", "csv_stored", "db_inserted")
+                if row.status == "db_inserted":
+                    return True
+                return row.status in ("csv_extracted", "csv_stored") and bool(row.csv_cloud_path)
 
             except Exception:
                 logger.error("Failed to check extraction status for %s", normalized_filename, exc_info=True)
