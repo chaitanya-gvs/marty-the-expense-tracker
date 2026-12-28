@@ -43,6 +43,7 @@ from src.utils.settings import get_settings
 from .statement_extractor_helper import StatementExtractorHelper
 from .splitwise_processor_helper import SplitwiseProcessorHelper
 from .data_standardizer_helper import DataStandardizerHelper
+from src.services.email_ingestion.credential_store import credential_store
 from src.services.email_ingestion.dedup_service import DeduplicationService
 from src.services.database_manager.operations.review_queue_operations import ReviewQueueOperations
 from src.services.email_ingestion.alert_ingestion_service import AlertIngestionService
@@ -50,9 +51,11 @@ from src.services.email_ingestion.alert_ingestion_service import AlertIngestionS
 logger = get_logger(__name__)
 
 
-def get_secondary_account_setting() -> bool:
-    """Get secondary account setting from environment variables."""
-    enable_secondary = os.getenv("ENABLE_SECONDARY_ACCOUNT", "false").lower()
+def get_secondary_account_setting() -> Optional[bool]:
+    """ENABLE_SECONDARY_ACCOUNT, or None if it is not set."""
+    enable_secondary = os.getenv("ENABLE_SECONDARY_ACCOUNT", "").lower()
+    if not enable_secondary:
+        return None
     return enable_secondary in ("true", "1", "yes", "on")
 
 
@@ -146,6 +149,7 @@ class StatementWorkflow:
     """Orchestrates the complete statement processing workflow"""
 
     DATE_RANGE_SAFETY_BUFFER_DAYS = 3
+    _secondary_skipped = False
 
     def __init__(
         self,
@@ -159,13 +163,16 @@ class StatementWorkflow:
         Args:
             account_ids: List of account IDs to use. If None, uses default accounts based on enable_secondary_account
             enable_secondary_account: If True, includes secondary account. If False, only uses primary account.
-                                    If None, uses environment variable ENABLE_SECONDARY_ACCOUNT (default: False)
+                                    If None, uses environment variable ENABLE_SECONDARY_ACCOUNT, and if that
+                                    is unset, includes it when it is connected.
             event_callback: Optional callable invoked with a status event dict at key workflow moments.
                             Used by the API layer to stream real-time progress over SSE.
         """
         # Get secondary account setting from environment if not provided
         if enable_secondary_account is None:
             enable_secondary_account = get_secondary_account_setting()
+        if enable_secondary_account is None:
+            enable_secondary_account = credential_store.is_connected("secondary")
         
         # Set account IDs based on secondary account flag
         if account_ids is None:
@@ -175,6 +182,13 @@ class StatementWorkflow:
                 self.account_ids = ["primary"]  # Only chaitanyagvs23@gmail.com
         else:
             self.account_ids = account_ids
+        
+        # An unconnected secondary account is left out rather than failing the run.
+        self._secondary_skipped = (
+            "secondary" in self.account_ids and not credential_store.is_connected("secondary")
+        )
+        if self._secondary_skipped:
+            self.account_ids = [a for a in self.account_ids if a != "secondary"]
         
         self.enable_secondary_account = enable_secondary_account
         self.event_callback = event_callback
@@ -1036,6 +1050,14 @@ class StatementWorkflow:
                 "workflow_started", "workflow",
                 "Starting full statement processing workflow",
                 data={"mode": "full"},
+            )
+        
+        if self._secondary_skipped:
+            message = "Secondary Gmail account is not connected — skipped"
+            logger.warning(message, extra=self._log_extra())
+            self._emit(
+                "token_refresh_skipped", "token_refresh", message,
+                account="secondary", level="warning",
             )
         
         workflow_results = {

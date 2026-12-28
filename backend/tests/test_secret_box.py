@@ -2,9 +2,13 @@
 Tests for the secret box (encryption of stored credentials).
 Run from backend/ with: poetry run pytest tests/test_secret_box.py -v
 """
+import os
+import stat
+
 import pytest
 from cryptography.fernet import Fernet
 
+from src.utils import secret_box
 from src.utils.secret_box import SecretKeyError, decrypt, encrypt, ensure_key, is_encrypted
 from src.utils.settings import get_settings
 
@@ -83,3 +87,66 @@ def test_malformed_key_raises_without_echoing_it(monkeypatch):
     with pytest.raises(SecretKeyError) as excinfo:
         ensure_key(has_ciphertext=False)
     assert "not-a-real-key" not in str(excinfo.value)
+
+
+@pytest.fixture
+def container(monkeypatch):
+    """Look like a container whose mounts are whatever the test puts in the set."""
+    mounts = {"/", "/proc"}
+    monkeypatch.setattr(secret_box, "_in_container", lambda: True)
+    monkeypatch.setattr(secret_box, "_mount_points", lambda: mounts)
+    return mounts
+
+
+@pytest.mark.parametrize("create", [lambda: ensure_key(has_ciphertext=False), lambda: encrypt("x")])
+def test_container_without_a_volume_creates_no_key(tmp_path, container, create):
+    with pytest.raises(SecretKeyError, match="docker compose up -d --build backend"):
+        create()
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("mounted", [lambda d: d, lambda d: d.parent])
+def test_container_with_a_volume_creates_the_key(tmp_path, container, mounted):
+    container.add(str(mounted(tmp_path.resolve())))
+    ensure_key(has_ciphertext=False)
+    assert (tmp_path / "master.key").exists()
+
+
+def test_container_with_env_key_needs_no_volume(tmp_path, container, monkeypatch):
+    monkeypatch.setenv("MARTY_SECRET_KEY", Fernet.generate_key().decode())
+    get_settings.cache_clear()
+    ensure_key(has_ciphertext=False)
+    assert decrypt(encrypt("hunter2")) == "hunter2"
+
+
+def test_host_needs_no_mount(tmp_path, monkeypatch):
+    monkeypatch.setattr(secret_box, "_in_container", lambda: False)
+    monkeypatch.setattr(secret_box, "_mount_points", lambda: {"/"})
+    ensure_key(has_ciphertext=False)
+    assert (tmp_path / "master.key").exists()
+
+
+def test_key_creation_interrupted_before_disk_leaves_nothing(tmp_path, monkeypatch):
+    def fail(fd):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(secret_box.os, "fsync", fail)
+    with pytest.raises(OSError):
+        encrypt("x")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_key_creation_syncs_the_file_and_its_directory(tmp_path, monkeypatch):
+    synced = []
+    monkeypatch.setattr(secret_box.os, "fsync", lambda fd: synced.append(os.fstat(fd).st_mode))
+    encrypt("x")
+    assert [stat.S_ISDIR(mode) for mode in synced] == [False, True]
+    assert [path.name for path in tmp_path.iterdir()] == ["master.key"]
+
+
+def test_key_created_meanwhile_is_kept(tmp_path):
+    key = Fernet.generate_key()
+    (tmp_path / "master.key").write_bytes(key)
+    assert secret_box._create_key() == key
+    assert (tmp_path / "master.key").read_bytes() == key
+    assert [path.name for path in tmp_path.iterdir()] == ["master.key"]

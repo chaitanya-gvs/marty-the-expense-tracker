@@ -331,6 +331,24 @@ class AccountOperations:
             return dict(row._mapping) if row else None
 
     @staticmethod
+    async def get_slugs_by_nickname(nickname: str) -> List[tuple[str, List[str]]]:
+        """
+        (slug, longer slugs that start with it) for each account with this
+        nickname, active ones first.
+        """
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            rows = (await session.execute(
+                text("SELECT slug, nickname FROM accounts ORDER BY is_active DESC NULLS LAST")
+            )).fetchall()
+        wanted = nickname.strip().lower()
+        return [
+            (row.slug, [other.slug for other in rows if other.slug.startswith(f"{row.slug}_")])
+            for row in rows
+            if (row.nickname or "").strip().lower() == wanted
+        ]
+
+    @staticmethod
     async def get_encrypted_password_sample() -> Optional[str]:
         """One encrypted statement password, or None if none is encrypted."""
         session_factory = get_session_factory()

@@ -270,7 +270,9 @@ class CredentialStore:
             asyncio.get_running_loop()
         except RuntimeError:
             if self._loop is not None and self._loop.is_running():
-                self._loop.call_soon_threadsafe(function, *args)
+                # A closure, because asyncio prints a callback's arguments when
+                # it reports one, and these hold the refresh token.
+                self._loop.call_soon_threadsafe(lambda: function(*args))
                 return
         function(*args)
 

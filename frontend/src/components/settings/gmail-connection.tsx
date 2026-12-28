@@ -41,6 +41,19 @@ function needsPaste(redirectUri: string) {
   }
 }
 
+/**
+ * Whether the backend used up a sign-in link's state on this pasted address. A
+ * malformed address, or one from another attempt, leaves the link working.
+ */
+function usesSignInLink(pasted: string, authUrl: string) {
+  const query = (url: string) => new URLSearchParams(url.trim().split("#")[0].split("?")[1]);
+  const sent = query(pasted);
+  return (
+    Boolean(sent.get("code") || sent.get("error")) &&
+    sent.get("state") === query(authUrl).get("state")
+  );
+}
+
 function ErrorText({ error }: { error: Error | null }) {
   if (!error) return null;
   return (
@@ -50,7 +63,15 @@ function ErrorText({ error }: { error: Error | null }) {
   );
 }
 
-function ClientForm({ configured, redirectUri }: { configured: boolean; redirectUri: string }) {
+function ClientForm({
+  configured,
+  redirectUri,
+  onSaved,
+}: {
+  configured: boolean;
+  redirectUri: string;
+  onSaved: () => void;
+}) {
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const saveClient = useSaveGmailClient();
@@ -63,6 +84,7 @@ function ClientForm({ configured, redirectUri }: { configured: boolean; redirect
         onSuccess: () => {
           setClientId("");
           setClientSecret("");
+          onSaved();
         },
       }
     );
@@ -117,13 +139,20 @@ function ClientForm({ configured, redirectUri }: { configured: boolean; redirect
   );
 }
 
-function PasteRedirectForm({ onSettled }: { onSettled: () => void }) {
+function PasteRedirectForm({
+  onSettled,
+}: {
+  onSettled: (address: string, connected: boolean) => void;
+}) {
   const [address, setAddress] = useState("");
   const exchange = useExchangeGmailRedirect();
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    exchange.mutate(address, { onSuccess: () => setAddress(""), onSettled });
+    exchange.mutate(address, {
+      onSuccess: () => setAddress(""),
+      onSettled: (data) => onSettled(address, data !== undefined),
+    });
   };
 
   return (
@@ -274,9 +303,11 @@ export function GmailConnectionSettings() {
           {status.connections.map(renderConnection)}
           {paste && (
             <PasteRedirectForm
-              onSettled={() => {
-                // The sign-in link is used up.
-                connect.reset();
+              onSettled={(address, connected) => {
+                // Drop the sign-in link only once it is used up.
+                if (connected || (connect.data && usesSignInLink(address, connect.data.auth_url))) {
+                  connect.reset();
+                }
                 clearResult();
               }}
             />
@@ -284,7 +315,12 @@ export function GmailConnectionSettings() {
         </CardContent>
       </Card>
 
-      <ClientForm configured={status.client_configured} redirectUri={status.redirect_uri} />
+      <ClientForm
+        configured={status.client_configured}
+        redirectUri={status.redirect_uri}
+        // A link already shown was made for the previous client.
+        onSaved={connect.reset}
+      />
 
       <ConfirmationDialog
         open={disconnecting !== null}

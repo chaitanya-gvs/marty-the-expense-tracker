@@ -37,6 +37,7 @@ def get_engine() -> AsyncEngine:
         _engine = create_async_engine(
             settings.DATABASE_URL,
             echo=False,  # Set to True for SQL query logging
+            hide_parameters=True,  # SQL errors must not print stored passwords
             pool_pre_ping=True,
             pool_size=10,
             max_overflow=20,

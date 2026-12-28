@@ -8,6 +8,8 @@ Neither keys nor plaintext values are ever logged or put in error messages.
 from __future__ import annotations
 
 import os
+import re
+import tempfile
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -37,17 +39,66 @@ def _load_key() -> bytes | None:
         return None
 
 
+def _in_container() -> bool:
+    markers = ("/.dockerenv", "/run/.containerenv")
+    return any(map(os.path.exists, markers)) or "KUBERNETES_SERVICE_HOST" in os.environ
+
+
+def _mount_points() -> set[str]:
+    try:
+        lines = Path("/proc/self/mountinfo").read_text().splitlines()
+    except OSError:
+        return set()
+    # The fifth field; spaces and the like are octal escapes.
+    return {
+        re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4])
+        for line in lines
+    }
+
+
+def _on_mount(directory: Path) -> bool:
+    """Whether a volume or bind mount holds ``directory``; "/" does not count."""
+    target = directory.resolve()
+    mounts = _mount_points() - {"/"}
+    return any(str(path) in mounts for path in (target, *target.parents))
+
+
+def _fsync_directory(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _create_key() -> bytes:
     path = _key_path()
+    if _in_container() and not _on_mount(path.parent):
+        raise SecretKeyError(
+            f"Refusing to create an encryption key: {path.parent} is not a volume, so the "
+            "key, and every secret encrypted with it, would be lost when this container "
+            "is recreated. Run `docker compose up -d --build backend` (with the -f files "
+            "you deploy with), or set MARTY_SECRET_KEY."
+        )
+    created_directory = not path.parent.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
+    if created_directory:
+        _fsync_directory(path.parent.parent)
     key = Fernet.generate_key()
+    # Written in full under another name (mode 0600) before it appears as the key.
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{KEY_FILE_NAME}.")
     try:
-        # O_EXCL: never overwrite a key; 0o600 from the moment the file exists.
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        return path.read_bytes().strip()
-    with os.fdopen(fd, "wb") as key_file:
-        key_file.write(key)
+        with os.fdopen(fd, "wb") as key_file:
+            key_file.write(key)
+            key_file.flush()
+            os.fsync(key_file.fileno())
+        try:
+            os.link(temporary, path)  # never overwrites a key
+        except FileExistsError:
+            key = path.read_bytes().strip()
+    finally:
+        os.unlink(temporary)
+    _fsync_directory(path.parent)
     return key
 
 

@@ -7,6 +7,69 @@ client, so your mail is only shared with your own installation.
 `GOOGLE_*` credentials already in `.env` keep working. An account connected in
 the app takes precedence over them for that slot.
 
+## Upgrading
+
+If you are upgrading an installation that ran before Gmail could be connected
+in the app, do this **before** restarting anything. This version needs a new
+volume for the encryption key, which only a recreated container has.
+`docker compose restart` keeps the old container. In production, add
+`-f docker-compose.yml -f docker-compose.prod.yml` after `docker compose` in
+every command.
+
+1. Back up the database, somewhere outside the repository:
+
+   ```bash
+   docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > ~/marty-before-upgrade.sql
+   ```
+
+2. Rebuild and **recreate** the containers (never `restart`):
+
+   ```bash
+   docker compose up -d --build backend frontend
+   ```
+
+3. Confirm the backend started and the key is there:
+
+   ```bash
+   docker compose logs --tail 50 backend
+   docker compose exec backend ls -l /app/data/master.key
+   ```
+
+   With `MARTY_SECRET_KEY` set there is no key file.
+
+4. [Back up the key](#encryption-key), separately from the database.
+
+The log names any account that has alert emails but no parser. Choose one for it
+under **Settings → Accounts**. `docker compose down -v` deletes the key's volume
+along with the database's.
+
+### If you already ran `restart`
+
+The old container has no volume for the key, so the new code in it refuses to
+start rather than create one there, and logs
+`Refusing to create an encryption key`. At that point the database has been
+migrated, but no password has been encrypted and no key exists. Do step 1 if you
+have not, then step 2; the backend carries on from there.
+
+Going back to the old code instead needs the database downgraded first, or the
+old backend will not start: follow
+[Rolling back](#rolling-back-to-an-older-version).
+
+If a `master.key` does exist in a container that has no volume for it, copy it
+out **before** recreating the container:
+
+```bash
+docker compose cp backend:/app/data/master.key ~/master.key
+```
+
+After recreating, put it in the volume and restart:
+
+```bash
+docker compose cp ~/master.key backend:/app/data/master.key
+docker compose exec -u root backend chown appuser:appgroup /app/data/master.key
+docker compose restart backend
+```
+
 ## 1. Create the Google OAuth client
 
 In the [Google Cloud console](https://console.cloud.google.com/):
@@ -104,6 +167,18 @@ A backend run directly on the host and the Docker one that share a database
 
 With Docker, put `MARTY_SECRET_KEY` and `GMAIL_REDIRECT_URI` in the `.env` next
 to `docker-compose.yml`. Leave a variable out rather than setting it to nothing.
+
+### If the key file is damaged
+
+An empty or truncated `master.key` stops the backend even when nothing is
+encrypted yet. Restore it from your backup. If you have none, delete it, and if
+anything had been encrypted with it, follow the next section too.
+
+```bash
+docker compose run --rm backend rm /app/data/master.key
+```
+
+Without Docker, delete `backend/data/master.key`.
 
 ### If the key is lost
 

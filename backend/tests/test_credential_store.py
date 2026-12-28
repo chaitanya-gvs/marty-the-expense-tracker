@@ -171,3 +171,19 @@ async def test_saving_never_replaces_a_lost_key(scratch_db, gmail_env, tmp_path)
     with pytest.raises(SecretKeyError):
         await store.save_connection("primary", "rt-app", "a@example.com")
     assert not (tmp_path / "master.key").exists()
+
+
+def test_status_update_from_a_thread_hides_the_token_from_asyncio():
+    scheduled = []
+    loop = MagicMock()
+    loop.is_running.return_value = True
+    loop.call_soon_threadsafe.side_effect = lambda *args: scheduled.append(args)
+    store.reset()
+    store._loop = loop
+    try:
+        store.mark_connected("primary", expected=("rt-secret", "client-id"))
+        # asyncio prints a callback's arguments; only the closure may be passed.
+        (callback,), = scheduled
+        assert callable(callback) and "rt-secret" not in repr(callback)
+    finally:
+        store.reset()

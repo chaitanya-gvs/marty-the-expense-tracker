@@ -29,6 +29,18 @@ ALERT_PARSER_KEYS = PARSER_KEYS - {"sbi_savings"}
 _PARSER_ALIASES = {"sbi": "sbi_savings"}
 
 
+# The alert senders that selected exactly one parser before parser keys existed,
+# with the account type that parser's statement schema is written for.
+# alerts@axis.bank.in is left out: a card and a savings account share it.
+_SENDER_PARSERS = {
+    "onlinesbicard@sbicard.com": ("cashback_sbi", "credit_card"),
+    "alerts@hdfcbank.bank.in": ("swiggy_hdfc", "credit_card"),
+    "credit_cards@icicibank.com": ("amazon_pay_icici", "credit_card"),
+    "credit_cards@icici.bank.in": ("amazon_pay_icici", "credit_card"),
+    "alerts@yes.bank.in": ("yes_bank_savings", "savings"),
+}
+
+
 def _base_slug(nickname: str) -> str:
     """
     The filename prefix for a nickname, reduced to ``a-z 0-9 _ -``.
@@ -52,6 +64,18 @@ def make_slug(nickname: str, taken: set[str]) -> str:
 
 def parser_key_for_existing(nickname: str) -> str | None:
     """The parser an account created before parser keys existed was using."""
-    key = _base_slug(nickname)
+    key = _base_slug(nickname.strip())
     key = _PARSER_ALIASES.get(key, key)
     return key if key in PARSER_KEYS else None
+
+
+def parser_key_for_alert_sender(alert_sender: str | None, account_type: str) -> str | None:
+    """
+    The parser an account's alerts were getting from their sender.
+
+    As before, only the first of a comma-separated list decides. None if the
+    parser is for another type of account, since it would misread statements.
+    """
+    senders = [s.strip().lower() for s in (alert_sender or "").split(",") if s.strip()]
+    key, parser_account_type = _SENDER_PARSERS.get(senders[0] if senders else "", (None, None))
+    return key if parser_account_type == account_type else None

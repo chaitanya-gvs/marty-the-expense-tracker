@@ -16,7 +16,7 @@ from src.apis.schemas.common import ApiResponse
 from src.apis.schemas.transactions import TransferSuggestion
 from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
 from src.services.database_manager.connection import get_session_factory
-from src.services.database_manager.operations import CategoryOperations, SuggestionOperations, TagOperations, TransactionOperations
+from src.services.database_manager.operations import AccountOperations, CategoryOperations, SuggestionOperations, TagOperations, TransactionOperations
 from src.services.email_ingestion.client import EmailClient
 from src.services.email_ingestion.credential_store import credential_store
 from src.utils.db_utils import handle_database_operation
@@ -1030,22 +1030,6 @@ async def get_transaction_source_pdf(transaction_id: str):
         if not account_name:
             raise HTTPException(status_code=400, detail="Transaction has no account name")
 
-        # Extract keywords from account name
-        # Remove only very generic words, keep bank names and card types
-        # Example: "Axis Atlas Credit Card" -> ["axis", "atlas"]
-        # Example: "Amazon Pay ICICI Credit Card" -> ["amazon", "pay", "icici"]
-        generic_words = {'credit', 'card', 'savings', 'account'}
-        account_keywords = [
-            word.lower() for word in account_name.split()
-            if word.lower() not in generic_words
-        ]
-
-        # If no keywords extracted, use all words from account name
-        if not account_keywords:
-            account_keywords = [word.lower() for word in account_name.split()]
-
-        logger.info("Searching for PDF with account keywords: %s", account_keywords)
-
         # Get month/year from transaction date
         transaction_date = transaction.get('transaction_date')
         if not transaction_date:
@@ -1080,36 +1064,27 @@ async def get_transaction_source_pdf(transaction_id: str):
                 gcs_path = candidate_path
                 logger.info("Located PDF via source_file for transaction id=%s: %s", transaction_id, gcs_path)
 
-        # Fallback: keyword scoring over all PDFs in the month folder
+        # Fallback: this account's statement in the month folder, and no one else's
         if not gcs_path:
             prefix = f"{month_year}/unlocked_statements/"
-            pdf_files = gcs_service.list_files(prefix=prefix, max_results=100)
-            pdf_files = [f for f in pdf_files if f['name'].lower().endswith('.pdf')]
+            slugs = await handle_database_operation(AccountOperations.get_slugs_by_nickname, account_name)
+            matches: list[str] = []
+            for slug, other_slugs in slugs:
+                # "axis_" must not take the files of "axis_2" or "axis_atlas".
+                longer = tuple(f"{prefix}{other}_" for other in other_slugs)
+                matches = sorted(
+                    f['name'] for f in gcs_service.list_files(prefix=f"{prefix}{slug}_")
+                    if f['name'].lower().endswith('.pdf') and not f['name'].startswith(longer)
+                )
+                if matches:
+                    break
 
-            if not pdf_files:
+            if not matches:
                 raise HTTPException(
                     status_code=404,
-                    detail=f"No PDF files found in {prefix}",
+                    detail=f"No statement PDF for this account in {prefix}",
                 )
-
-            matching_pdf = None
-            best_match_score = 0
-
-            logger.info("Falling back to keyword search for account: %r, keywords: %s", transaction.get('account'), account_keywords)
-            for pdf_file in pdf_files:
-                filename_lower = pdf_file['name'].lower()
-                match_score = sum(1 for kw in account_keywords if kw in filename_lower)
-                if match_score > best_match_score:
-                    best_match_score = match_score
-                    matching_pdf = pdf_file
-
-            if matching_pdf and best_match_score > 0:
-                logger.info("Found matching PDF: %s (matched %d/%d keywords)", matching_pdf['name'], best_match_score, len(account_keywords))
-            else:
-                matching_pdf = pdf_files[0]
-                logger.warning("No matching PDF found for account %r, using first available: %s", transaction.get('account'), matching_pdf['name'])
-
-            gcs_path = matching_pdf['name']
+            gcs_path = matches[0]
 
         pdf_filename = Path(gcs_path).name
         logger.info("Selected PDF for transaction id=%s: %s", transaction_id, gcs_path)

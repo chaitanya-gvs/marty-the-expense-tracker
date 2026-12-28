@@ -64,7 +64,8 @@ async def test_token_refresh_runs_for_new_account_id():
         p.start()
     try:
         with patch("src.services.orchestrator.statement_workflow.TokenManager") as MockTM, \
-             patch("src.services.orchestrator.statement_workflow.build"):
+             patch("src.services.orchestrator.statement_workflow.build"), \
+             patch("src.services.orchestrator.statement_workflow.credential_store.is_connected", return_value=True):
             mock_creds = MagicMock()
             MockTM.return_value.get_valid_credentials.return_value = mock_creds
 
