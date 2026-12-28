@@ -27,6 +27,7 @@ services:
       #   touch backend/configs/secrets/client_secret_2.json
       - ./backend/configs/secrets/client_secret_2.json:/app/configs/secrets/client_secret_2.json:ro
       - backend_logs:/app/logs
+      - marty_data:/app/data  # encryption key; losing it loses every stored secret
     environment:
       - APP_ENV=production
       - COOKIE_SAMESITE_NONE=${COOKIE_SAMESITE_NONE:-false}
