@@ -47,6 +47,8 @@ services:
       # configs/ or the default with an empty string.
       - GMAIL_REDIRECT_URI
       - MARTY_SECRET_KEY
+      - ANTHROPIC_API_KEY
+      - GEMINI_API_KEY
     depends_on:
       postgres:
         condition: service_healthy

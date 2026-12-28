@@ -14,7 +14,7 @@ async def prepare_statement_passwords() -> None:
     Check the encryption key, then encrypt any password still in plaintext.
 
     Raises SecretKeyError, before writing anything, if any encrypted secret
-    (statement password, Gmail token or client secret) exists and the key is
+    (statement password, Gmail token or client secret, model provider key) exists and the key is
     missing or is not the one that encrypted it.
     """
     samples = await encrypted_samples()

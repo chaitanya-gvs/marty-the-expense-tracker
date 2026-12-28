@@ -22,6 +22,7 @@ from sqlalchemy import select, update
 from src.services.database_manager.connection import get_session_factory
 from src.services.database_manager.models.app_setting import AppSetting
 from src.services.database_manager.models.gmail_connection import GmailConnection
+from src.services.database_manager.models.llm_connection import LlmConnection
 from src.utils.logger import get_logger
 from src.utils.secret_box import PREFIX, decrypt, encrypt, ensure_key
 from src.utils.settings import get_settings
@@ -81,10 +82,13 @@ def _env_settings(slot: str) -> tuple[Optional[str], Optional[str], Optional[str
 
 
 async def encrypted_samples() -> list[str]:
-    """One encrypted value from each Gmail secret column that has one."""
+    """
+    One encrypted value from each column that has one: Gmail secrets and model
+    provider keys.
+    """
     samples = []
     async with get_session_factory()() as session:
-        for column in (GmailConnection.refresh_token, AppSetting.value):
+        for column in (GmailConnection.refresh_token, AppSetting.value, LlmConnection.api_key):
             sample = await session.scalar(
                 select(column).where(column.startswith(PREFIX)).limit(1)
             )
