@@ -89,7 +89,7 @@ def test_header_only_table_parses_to_nothing_without_a_traceback(caplog):
 
 def _helper(tmp_path, extractor, unlocked_path):
     return StatementExtractorHelper(
-        document_extractor=extractor,
+        get_document_extractor=AsyncMock(return_value=extractor),
         cloud_storage=MagicMock(),
         unlock_pdf_async=AsyncMock(return_value={"success": True, "unlocked_path": str(unlocked_path)}),
         check_unlocked_pdf_in_gcs=AsyncMock(return_value=None),
@@ -162,7 +162,7 @@ async def _advanced_dates(outcomes):
     statements = [statement for statement, _ in outcomes]
     with patch.multiple(
         workflow_module,
-        EmailClient=MagicMock(), GoogleCloudStorageService=MagicMock(), DocumentExtractor=MagicMock(),
+        EmailClient=MagicMock(), GoogleCloudStorageService=MagicMock(),
         TransactionStandardizer=MagicMock(), PDFUnlocker=MagicMock(), BankPasswordManager=MagicMock(),
         SplitwiseService=MagicMock(),
     ):

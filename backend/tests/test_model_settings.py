@@ -72,6 +72,35 @@ async def test_explicit_values_override_the_saved_choice(scratch_db, llm_env):
         await store.resolve("statement_extraction", provider="anthropic")
 
 
+async def test_provider_override_uses_the_model_saved_for_it(scratch_db, llm_env):
+    for provider in ("openai", "anthropic"):
+        await store.save_connection(provider, api_key=APP_KEY)
+    await store.set_default("openai", "model-a")
+    await store.set_task("statement_extraction", "anthropic", "model-b")
+
+    assert (await store.resolve("statement_extraction", provider="openai")).model == "model-a"
+    assert (await store.resolve("statement_extraction", provider="anthropic")).model == "model-b"
+
+    await store.set_task("statement_extraction", "openai", "model-c")
+    assert (await store.resolve("statement_extraction", provider="openai")).model == "model-c"
+
+
+@pytest.mark.parametrize("provider", [None, "landingai"])
+async def test_a_model_name_is_never_dropped_for_landingai(scratch_db, llm_env, provider):
+    await store.save_connection("landingai", api_key=APP_KEY)
+    await store.set_task("statement_extraction", "landingai")
+    with pytest.raises(store.NoModelConfigured):
+        await store.resolve("statement_extraction", provider=provider, model="model-z")
+
+
+@pytest.mark.parametrize("name", [f"{PREFIX}abc", f"  {PREFIX}abc", "a\x00b", "a\nb"])
+async def test_custom_model_name_that_would_break_startup_is_rejected(scratch_db, llm_env, name):
+    with pytest.raises(store.InvalidModelSetting):
+        await store.save_connection("custom", base_url="http://localhost:11434/v1", model=name)
+    assert "custom" not in (await store.snapshot()).connections
+    await prepare_statement_passwords()
+
+
 async def test_app_key_beats_env_key(scratch_db, llm_env):
     _set_env(llm_env, "OPENAI_API_KEY", ENV_KEY)
     await store.set_default("openai", "model-a")

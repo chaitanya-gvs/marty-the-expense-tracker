@@ -23,7 +23,7 @@ from src.services.database_manager.models.app_setting import AppSetting
 from src.services.database_manager.models.llm_connection import LlmConnection
 from src.services.email_ingestion.credential_store import encrypted_samples
 from src.services.llm.gateway import Connection, Provider
-from src.utils.secret_box import decrypt, encrypt, ensure_key
+from src.utils.secret_box import PREFIX, decrypt, encrypt, ensure_key
 from src.utils.settings import get_settings
 
 TASKS = ("statement_extraction",)
@@ -107,10 +107,13 @@ class Snapshot:
         if info is None:
             raise NoModelConfigured(f"{provider} is not connected")
         if provider == "landingai":
-            model = None
+            if model is not None:
+                raise NoModelConfigured("LandingAI has no model to choose; choose a provider too")
         else:
-            if model is None and saved is not None and saved.provider == provider:
-                model = saved.model
+            if model is None:
+                # The task's own choice may name another provider than the default does.
+                choices = (self.tasks[task], self.default)
+                model = next((c.model for c in choices if c and c.provider == provider), None)
             model = model or info.model
             if not model:
                 raise NoModelConfigured(f"No model is chosen for {provider}")
@@ -219,6 +222,9 @@ async def save_connection(
     if provider == "custom":
         if not base_url or not model:
             raise InvalidModelSetting("A custom endpoint needs a URL and a model name")
+        # Stored in app_settings, where the prefix marks an encrypted value.
+        if model.startswith(PREFIX) or not model.isprintable():
+            raise InvalidModelSetting("The model name is not valid")
         _check_url(base_url)
     elif base_url or model:
         raise InvalidModelSetting("Only a custom endpoint takes a URL or a model name")

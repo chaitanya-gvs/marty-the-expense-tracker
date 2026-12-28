@@ -192,9 +192,9 @@ class PDFPageFilter:
             filtered_path = self._write_filtered_pdf(pdf_path, kept)
             logger.info(f"classify(): kept {len(kept)} pages for '{schema_key}'")
             return filtered_path, kept
-        except Exception:
+        except Exception as e:  # the message may echo the API key
             logger.warning(
-                f"classify() failed for '{schema_key}' — falling back to pymupdf", exc_info=True
+                f"classify() failed for '{schema_key}' — falling back to pymupdf: {type(e).__name__}"
             )
             return self._filter_with_pymupdf(pdf_path, schema_key)
 
@@ -218,10 +218,10 @@ class PDFPageFilter:
                 f"classify={classify_kept} ({len(classify_kept)} pages). "
                 f"Using pymupdf result."
             )
-        except Exception:
+        except Exception as e:  # the message may echo the API key
             logger.warning(
-                f"classify() failed in compare mode for '{schema_key}' — only pymupdf result available",
-                exc_info=True,
+                f"classify() failed in compare mode for '{schema_key}' — "
+                f"only pymupdf result available: {type(e).__name__}"
             )
         return pymupdf_path, pymupdf_kept
 

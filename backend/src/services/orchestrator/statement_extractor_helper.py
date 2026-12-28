@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 
 from src.services.database_manager.operations import StatementLogOperations
 from src.services.statement_processor import pending_csv
+from src.services.statement_processor.base_extractor import StatementExtractor
 from src.services.statement_processor.empty_statement import is_empty_statement
 from src.utils.logger import get_logger
 
@@ -18,7 +20,7 @@ class StatementExtractorHelper:
 
     def __init__(
         self,
-        document_extractor: Any,
+        get_document_extractor: Callable[[], Awaitable[StatementExtractor]],
         cloud_storage: Any,
         unlock_pdf_async: Callable,
         check_unlocked_pdf_in_gcs: Callable,
@@ -27,7 +29,7 @@ class StatementExtractorHelper:
         emit: Callable,
         log_extra: Callable,
     ) -> None:
-        self.document_extractor = document_extractor
+        self.get_document_extractor = get_document_extractor
         self.cloud_storage = cloud_storage
         self.unlock_pdf_async = unlock_pdf_async
         self.check_unlocked_pdf_in_gcs = check_unlocked_pdf_in_gcs
@@ -168,7 +170,8 @@ class StatementExtractorHelper:
                 f"Extracting transactions from {normalized_filename} ({account_nickname})",
                 data={"filename": normalized_filename, "account": account_nickname},
             )
-            extraction_result = self.document_extractor.extract_from_pdf(
+            document_extractor = await self.get_document_extractor()
+            extraction_result = document_extractor.extract_from_pdf(
                 pdf_path=unlocked_path,
                 parser_key=parser_key,
                 account_slug=account_slug,
@@ -194,6 +197,11 @@ class StatementExtractorHelper:
 
 
             if extraction_result.get("success"):
+                if extraction_result.get("saved_path"):
+                    csv_cloud_path = self._upload_csv(extraction_result, account_slug, unlocked_path)
+                    if csv_cloud_path:
+                        extraction_result["csv_cloud_path"] = csv_cloud_path
+
                 logger.info(f"Extracted data from: {normalized_filename}", extra=self.log_extra())
                 self.emit(
                     "extraction_complete", "extraction",
@@ -282,6 +290,31 @@ class StatementExtractorHelper:
                         extra=self.log_extra(),
                     )
             return None
+
+    def _upload_csv(
+        self, extraction_result: Dict[str, Any], account_slug: str, source_pdf: str
+    ) -> Optional[str]:
+        """Upload the extracted CSV; return its cloud path, or None if it did not upload."""
+        cloud_path = extraction_result["csv_intended_cloud_path"]
+        try:
+            upload_result = self.cloud_storage.upload_file(
+                local_file_path=extraction_result["saved_path"],
+                cloud_path=cloud_path,
+                content_type="text/csv",
+                metadata={
+                    "account_slug": account_slug,
+                    "source_pdf": str(source_pdf),
+                    "upload_timestamp": datetime.now().isoformat(),
+                    "file_type": "extracted_csv",
+                },
+            )
+            if upload_result.get("success"):
+                logger.info(f"Uploaded CSV to GCS: {cloud_path}", extra=self.log_extra())
+                return cloud_path
+            logger.error(f"Failed to upload CSV to GCS: {upload_result.get('error')}", extra=self.log_extra())
+        except Exception:
+            logger.error("Error uploading CSV to GCS", exc_info=True, extra=self.log_extra())
+        return None
 
     def _keep_csv(self, saved_path: str, cloud_path: Optional[str], normalized_filename: str) -> None:
         """Hold on to a CSV that did not upload. Without a copy, the next run extracts again."""

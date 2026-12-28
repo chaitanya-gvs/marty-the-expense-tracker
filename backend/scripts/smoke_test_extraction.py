@@ -76,8 +76,8 @@ def info(msg: str) -> None:
 print("\n=== Step 0: Download unlocked PDF from GCS ===")
 
 try:
-    from landingai_ade import LandingAIADE
     from landingai_ade.lib import pydantic_to_json_schema
+    from src.services.llm.gateway import Connection
     from src.services.statement_processor.document_extractor import DocumentExtractor
     from src.services.statement_processor.pdf_page_filter import PDFPageFilter
     from src.services.orchestrator.transaction_standardizer import TransactionStandardizer
@@ -112,9 +112,7 @@ info(f"Local path: {pdf_path}  ({pdf_path.stat().st_size / 1024:.1f} KB)")
 # ---------------------------------------------------------------------------
 # Shared setup: extractor + schema
 # ---------------------------------------------------------------------------
-extractor = DocumentExtractor.__new__(DocumentExtractor)
-extractor.api_key = api_key
-extractor.client = LandingAIADE(apikey=api_key)
+extractor = DocumentExtractor(Connection("landingai", api_key))
 
 schema = BANK_STATEMENT_MODELS.get(PARSER_KEY)
 if not check("Schema resolved", schema is not None, f"parser_key='{PARSER_KEY}'"):

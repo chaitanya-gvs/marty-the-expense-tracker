@@ -26,7 +26,7 @@ def pending_dir(tmp_path, monkeypatch):
 def _workflow():
     with patch.multiple(
         workflow_module,
-        EmailClient=MagicMock(), GoogleCloudStorageService=MagicMock(), DocumentExtractor=MagicMock(),
+        EmailClient=MagicMock(), GoogleCloudStorageService=MagicMock(),
         TransactionStandardizer=MagicMock(), PDFUnlocker=MagicMock(), BankPasswordManager=MagicMock(),
         SplitwiseService=MagicMock(),
     ):
@@ -34,7 +34,7 @@ def _workflow():
 
 
 def _extractor(tmp_path):
-    """Extraction that writes its CSV locally but fails to upload it."""
+    """Extraction that writes its CSV locally."""
     csv_file = tmp_path / "axis_bank_savings_20261114.csv"
     csv_file.write_text("Date,Amount\n01/11/2026,100.00\n")
     extractor = MagicMock()
@@ -53,6 +53,7 @@ async def _fail_upload(tmp_path):
     extractor = _extractor(tmp_path)
     pdf = _pdf(tmp_path / "s.pdf", _block(closing="900.00", withdrawals="100.00", rows=["01/11/2026"]))
     helper = _helper(tmp_path, extractor, pdf)
+    helper.cloud_storage.upload_file.return_value = NOT_UPLOADED
 
     result = await helper.process(statement)
     # The workflow standardizes the local CSV next, which also writes to the log.

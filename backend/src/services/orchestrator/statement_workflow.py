@@ -33,7 +33,9 @@ from src.services.database_manager.operations import AccountOperations, Statemen
 from src.services.email_ingestion.client import EmailClient
 from src.services.email_ingestion.token_manager import TokenManager
 from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
-from src.services.statement_processor.document_extractor import DocumentExtractor
+from src.services.llm.settings_store import resolve
+from src.services.statement_processor.base_extractor import StatementExtractor
+from src.services.statement_processor.document_extractor import get_document_extractor
 from .transaction_standardizer import TransactionStandardizer
 from src.services.statement_processor.pdf_unlocker import PDFUnlocker
 from src.services.splitwise_processor.service import SplitwiseService
@@ -200,7 +202,8 @@ class StatementWorkflow:
             self.email_clients[account_id] = EmailClient(account_id=account_id)
         
         self.cloud_storage = GoogleCloudStorageService()
-        self.document_extractor = DocumentExtractor()
+        # Built on first use: the provider and its key are read from the database.
+        self.document_extractor: Optional[StatementExtractor] = None
         self.transaction_standardizer = TransactionStandardizer()
         self.pdf_unlocker = PDFUnlocker()
         self.password_manager = BankPasswordManager()
@@ -221,7 +224,7 @@ class StatementWorkflow:
 
         # Initialize extraction/processing helper objects
         self._extractor_helper = StatementExtractorHelper(
-            document_extractor=self.document_extractor,
+            get_document_extractor=self._get_document_extractor,
             cloud_storage=self.cloud_storage,
             unlock_pdf_async=self._unlock_pdf_async,
             check_unlocked_pdf_in_gcs=self._check_unlocked_pdf_in_gcs,
@@ -249,6 +252,11 @@ class StatementWorkflow:
             log_extra=self._log_extra,
         )
     
+    async def _get_document_extractor(self) -> StatementExtractor:
+        if self.document_extractor is None:
+            self.document_extractor = get_document_extractor(await resolve("statement_extraction"))
+        return self.document_extractor
+
     def _emit(
         self,
         event_type: str,

@@ -151,8 +151,6 @@ def test_extractor_picks_schema_by_parser_key_and_names_csv_by_slug(tmp_path):
     extractor.client = MagicMock()
     extractor.client.parse.return_value = MagicMock(markdown="m", chunks=[])
     extractor.client.extract.return_value = MagicMock(extraction={"table": "| Date |\n|---|\n| 01-11-26 |"})
-    extractor.cloud_storage = MagicMock()
-    extractor.cloud_storage.upload_file.return_value = {"success": True}
 
     with patch("src.services.statement_processor.document_extractor.PDFPageFilter") as page_filter:
         page_filter.return_value.filter_transaction_pages.return_value = (pdf, [])
@@ -212,8 +210,7 @@ def make_workflow(tmp_path, monkeypatch, scratch_db):
     get_settings.cache_clear()
 
     with ExitStack() as patches:
-        for name in ("EmailClient", "GoogleCloudStorageService", "DocumentExtractor",
-                     "PDFUnlocker", "SplitwiseService"):
+        for name in ("EmailClient", "GoogleCloudStorageService", "PDFUnlocker", "SplitwiseService"):
             patches.enter_context(patch(f"{_WORKFLOW}.{name}"))
 
         def build(emails, events):
@@ -221,6 +218,7 @@ def make_workflow(tmp_path, monkeypatch, scratch_db):
 
             workflow = StatementWorkflow(account_ids=["primary"], event_callback=events.append)
             workflow.temp_dir = tmp_path
+            workflow.document_extractor = MagicMock()
             client = MagicMock()
             client.search_emails_by_date_range.return_value = [{"id": str(i)} for i in range(len(emails))]
             client.get_email_content.side_effect = lambda email_id: {
@@ -262,7 +260,7 @@ async def test_each_email_gets_its_own_account(make_workflow):
         assert call.args[1] == f"{slug}-secret" and call.kwargs == {"account_slug": slug}
 
         extract = workflow.document_extractor.extract_from_pdf
-        extract.return_value = {"success": True, "csv_cloud_path": "c.csv"}
+        extract.return_value = {"success": True}
         assert await workflow._process_statement_extraction(statement, override=True)
         assert (extract.call_args.kwargs["parser_key"], extract.call_args.kwargs["account_slug"]) == (parser_key, slug)
 
