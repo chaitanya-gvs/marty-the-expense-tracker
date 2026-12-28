@@ -433,6 +433,39 @@ async def test_matching_reextract_is_listed_until_its_rows_are_saved(api, setup,
     assert await _list(api) == []
 
 
+async def test_save_that_ends_while_the_list_is_read_still_shows_as_in_progress(
+    api, setup, held_id, monkeypatch  # noqa: F811
+):
+    """Otherwise the page stops asking and keeps a card for a saved statement."""
+    setup.extractor.table = GOOD
+    saving, proceed = asyncio.Event(), asyncio.Event()
+    insert, read_rows = TransactionOperations.bulk_insert_transactions, held._read_rows
+
+    async def slow_insert(*args, **options):
+        saving.set()
+        await proceed.wait()
+        return await insert(*args, **options)
+
+    async def slow_read(*args):
+        rows = await read_rows(*args)
+        proceed.set()
+        await _finish()
+        return rows
+
+    monkeypatch.setattr(TransactionOperations, "bulk_insert_transactions", slow_insert)
+    monkeypatch.setattr(held, "_read_rows", slow_read)
+    await _post(api, held_id, "reextract", 202)
+    try:
+        await asyncio.wait_for(saving.wait(), 10)
+        (item,) = await _list(api)
+    finally:
+        proceed.set()
+
+    assert (await _row())["status"] == "db_inserted"
+    assert item["in_progress"] == "reextract"
+    assert await _list(api) == []
+
+
 async def test_statements_a_workflow_is_about_to_save_are_not_listed(api, setup, held_id, monkeypatch):  # noqa: F811
     await StatementLogOperations.accept_held(KEY, STORED)
     assert [item["held"] for item in await _list(api)] == [False]

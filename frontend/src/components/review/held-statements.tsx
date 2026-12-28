@@ -40,7 +40,7 @@ import type { ConnectionProvider, HeldRow, HeldStatement, ModelChoice } from "@/
 import { cn } from "@/lib/utils";
 
 const REASONS: Record<string, string> = {
-  matched: "The extracted rows add up, but they are not saved.",
+  matched: "The extracted rows add up, but not all rows are saved yet.",
   mismatch: "The extracted rows do not add up to the totals printed on the statement.",
   no_totals: "The printed totals could not be read, so the rows could not be checked.",
   parse_failed: "None of the extracted rows could be used. Extract the statement again.",
@@ -294,7 +294,7 @@ function HeldStatementCard({ statement }: { statement: HeldStatement }) {
         <p className="text-sm">
           {statement.held || statement.reason === "matched"
             ? (REASONS[statement.reason ?? ""] ?? "This statement could not be checked.")
-            : "You accepted this statement, but its rows are not saved yet."}
+            : "You accepted this statement, but not all rows are saved yet."}
         </p>
         <p className="text-xs text-muted-foreground break-words">
           Extracted with {sourceText(statement)}
@@ -387,7 +387,7 @@ export function HeldStatements() {
         <Badge variant="destructive">{statements.length}</Badge>
       </div>
       <p className="text-sm text-muted-foreground">
-        These rows are not saved. Extract a statement again, or accept it as it is.
+        Not all rows are saved yet. Extract a statement again, or accept it as it is.
       </p>
       {statements.map((statement) => (
         <HeldStatementCard key={statement.id} statement={statement} />

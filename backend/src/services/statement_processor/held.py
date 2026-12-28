@@ -43,7 +43,7 @@ Action = Literal["accept", "reextract"]
 ACCEPTABLE_REASONS = ("mismatch", "no_totals")
 
 NOTHING_SAVED = "Saving failed, so none of its rows were saved. The statement is still held."
-SAVED_LATER = "The rows are not saved yet. The next workflow run tries again."
+SAVED_LATER = "Not all rows are saved yet. The next workflow run tries again."
 
 _in_progress: dict[str, Action] = {}
 _tasks: set[asyncio.Task] = set()  # the event loop itself keeps only weak references
@@ -87,6 +87,9 @@ async def list_held(workflow_active: bool = False) -> list[dict[str, Any]]:
     Also those that are no longer held but not saved: leaving the list means
     saved. A running workflow is about to save the ones without an error.
     """
+    # Read before the log: a save that ends meanwhile then shows as in progress, and the
+    # page asks again. The other way round it would show as one that is not saved.
+    in_progress = dict(_in_progress)
     logs = [
         log for log in await StatementLogOperations.get_held()
         if log["status"] == "held" or log["last_error"] or not workflow_active
@@ -98,10 +101,10 @@ async def list_held(workflow_active: bool = False) -> list[dict[str, Any]]:
     except Exception:
         logger.error("Could not open cloud storage to read held statements", exc_info=True)
         storage = None
-    return list(await asyncio.gather(*(_describe(log, storage) for log in logs)))
+    return list(await asyncio.gather(*(_describe(log, storage, in_progress) for log in logs)))
 
 
-async def _describe(log: dict[str, Any], storage: Any) -> dict[str, Any]:
+async def _describe(log: dict[str, Any], storage: Any, in_progress: dict[str, Action]) -> dict[str, Any]:
     key = log["normalized_filename"]
     is_held = log["status"] == "held"
     check = log["reconciliation"] or {}
@@ -126,7 +129,7 @@ async def _describe(log: dict[str, Any], storage: Any) -> dict[str, Any]:
         "unsaved_count": unsaved,
         "can_accept": is_held and saved > 0 and check.get("reason") in ACCEPTABLE_REASONS,
         "can_reextract": is_held and _can_reextract(log),
-        "in_progress": _in_progress.get(key),
+        "in_progress": in_progress.get(key),
         "last_error": log["last_error"] or (None if is_held else SAVED_LATER),
         "updated_at": log["updated_at"],
     }
