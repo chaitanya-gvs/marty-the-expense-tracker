@@ -34,6 +34,8 @@ services:
       - ./backend/alembic.ini:/app/alembic.ini
       - ./backend/configs:/app/configs
       - backend_logs:/app/logs
+      # Encryption key for stored credentials — losing it loses them
+      - marty_data:/app/data
     environment:
       - APP_ENV=dev
       - DB_HOST=postgres
@@ -73,3 +75,4 @@ networks:
 volumes:
   postgres_data:
   backend_logs:
+  marty_data:

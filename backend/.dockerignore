@@ -5,9 +5,8 @@ __pycache__/
 .git/
 *.md
 logs/
-data/statements/
-data/backups/
-data/extracted_data/
+# Never bake a local encryption key (data/master.key) into the image
+data/
 .pytest_cache/
 tests/
 configs/secrets/

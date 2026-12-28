@@ -36,7 +36,8 @@ ENV VIRTUAL_ENV=/app/.venv \
 COPY --from=builder /app/.venv /app/.venv
 COPY --chown=appuser:appgroup . .
 
-RUN mkdir -p /app/logs && chown appuser:appgroup /app/logs && \
+# /app/data holds the encryption key; a new named volume copies this ownership.
+RUN mkdir -p /app/logs /app/data && chown -R appuser:appgroup /app/logs /app/data && \
     chmod +x /app/entrypoint.sh
 
 USER appuser
