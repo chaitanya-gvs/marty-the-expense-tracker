@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Set, Tuple
 
@@ -63,8 +64,15 @@ class DataStandardizerHelper:
         self.emit = emit
         self.log_extra = log_extra
 
-    async def process(self, override: bool = False, job_id: str | None = None) -> Tuple[List[Dict[str, Any]], Set[str]]:
-        """Standardize and combine all transaction data from cloud storage."""
+    async def process(
+        self, override: bool = False, job_id: str | None = None, only: str | None = None
+    ) -> Tuple[List[Dict[str, Any]], Set[str]]:
+        """
+        Standardize and combine all transaction data from cloud storage.
+
+        ``only`` is the cloud path of one CSV to read instead. It is saved under
+        the same conditions as in a full run.
+        """
         try:
             logger.info("Standardizing and combining all transaction data", extra=self.log_extra())
 
@@ -74,7 +82,9 @@ class DataStandardizerHelper:
             # step happens to run relative to it. Under override=True, every
             # month ever logged is rediscovered (not just pending ones), so
             # already-db_inserted months are re-extracted from scratch too.
-            if override:
+            if only:
+                months = [only.split("/")[0]]
+            elif override:
                 months = await StatementLogOperations.get_all_statement_months()
             else:
                 months = await StatementLogOperations.get_pending_statement_months()
@@ -90,7 +100,7 @@ class DataStandardizerHelper:
             # never writes a row there). Union that month in unconditionally
             # so its CSV is never silently skipped.
             splitwise_month = self.calculate_splitwise_date_range()[0].strftime("%Y-%m")
-            if splitwise_month not in months:
+            if not only and splitwise_month not in months:
                 months.append(splitwise_month)
             months.sort()  # keep chronological order (oldest first)
 
@@ -103,7 +113,9 @@ class DataStandardizerHelper:
             cloud_csv_files: List[Dict[str, Any]] = []
             db_inserted_keys: set = set()
             for month in months:
-                cloud_csv_files.extend(self.cloud_storage.list_files(f"{month}/extracted_data/"))
+                cloud_csv_files.extend(
+                    [{"name": only}] if only else self.cloud_storage.list_files(f"{month}/extracted_data/")
+                )
                 if not override:
                     db_inserted_keys |= await StatementLogOperations.get_db_inserted_filenames(month)
 
@@ -177,7 +189,9 @@ class DataStandardizerHelper:
                     )
 
                     temp_csv_path = self.temp_dir / Path(cloud_file).name
-                    download_result = self.cloud_storage.download_file(cloud_file, str(temp_csv_path))
+                    download_result = await asyncio.to_thread(
+                        self.cloud_storage.download_file, cloud_file, str(temp_csv_path)
+                    )
 
                     if not download_result.get("success"):
                         logger.error(f"Failed to download {cloud_file}: {download_result.get('error')}", exc_info=True, extra=self.log_extra())

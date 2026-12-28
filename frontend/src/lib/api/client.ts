@@ -1,4 +1,4 @@
-import { ApiResponse, Transaction, Budget, BudgetOverride, BudgetSummary, BudgetsSummaryResponse, Category, Tag, TransactionFilters, TransactionSort, PaginationParams, TransferSuggestion, RefundSuggestion, SplitBreakdown, EmailMetadata, EmailDetails, EmailSearchFilters, ExpenseAnalytics, ExpenseAnalyticsFilters, SplitwiseFriend, SplitwiseFriendExpense, SettlementSummary, SettlementDetail, ReviewQueueResponse, EmailIngestionRunResponse, ManagedAccount, AccountCreate, AccountUpdate, ParserKey, GmailSlot, GmailStatus, ConnectionProvider, ModelChoice, ModelConnectionInput, ModelSettings, ModelTask, ModelTestResult } from "@/lib/types";
+import { ApiResponse, Transaction, Budget, BudgetOverride, BudgetSummary, BudgetsSummaryResponse, Category, Tag, TransactionFilters, TransactionSort, PaginationParams, TransferSuggestion, RefundSuggestion, SplitBreakdown, EmailMetadata, EmailDetails, EmailSearchFilters, ExpenseAnalytics, ExpenseAnalyticsFilters, SplitwiseFriend, SplitwiseFriendExpense, SettlementSummary, SettlementDetail, ReviewQueueResponse, EmailIngestionRunResponse, ManagedAccount, AccountCreate, AccountUpdate, ParserKey, GmailSlot, GmailStatus, ConnectionProvider, ModelChoice, ModelConnectionInput, ModelSettings, ModelTask, ModelTestResult, HeldStatement } from "@/lib/types";
 import type {
   WorkflowRunRequest,
   WorkflowRunResponse,
@@ -161,6 +161,27 @@ class ApiClient {
 
   async getModelSuggestions(provider: ConnectionProvider): Promise<{ models: string[] }> {
     return this.rawRequest(`/models/suggestions/${provider}`);
+  }
+
+  // Held statements
+  async getHeldStatements(): Promise<HeldStatement[]> {
+    return this.rawRequest("/statements/held");
+  }
+
+  /** `updatedAt` is the version the user looked at; the server refuses any other. */
+  async acceptHeldStatement(id: string, updatedAt: string): Promise<void> {
+    await this.rawRequest(`/statements/held/${id}/accept`, {
+      method: "POST",
+      body: JSON.stringify({ updated_at: updatedAt }),
+    });
+  }
+
+  /** Starts a paid extraction and returns at once. Null uses the model in Settings. */
+  async reextractHeldStatement(id: string, choice: ModelChoice | null): Promise<void> {
+    await this.rawRequest(`/statements/held/${id}/reextract`, {
+      method: "POST",
+      body: JSON.stringify(choice ?? {}),
+    });
   }
 
   // Accounts

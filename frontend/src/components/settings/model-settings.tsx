@@ -33,7 +33,7 @@ import type {
   ModelTestResult,
 } from "@/lib/types";
 
-const PROVIDERS: Record<ConnectionProvider, string> = {
+export const PROVIDERS: Record<ConnectionProvider, string> = {
   openai: "OpenAI",
   anthropic: "Anthropic",
   gemini: "Gemini",
@@ -41,7 +41,7 @@ const PROVIDERS: Record<ConnectionProvider, string> = {
   custom: "Own endpoint",
 };
 
-const PROVIDER_IDS = Object.keys(PROVIDERS) as ConnectionProvider[];
+export const PROVIDER_IDS = Object.keys(PROVIDERS) as ConnectionProvider[];
 
 /** Select items cannot have an empty value, so "no choice" needs one. */
 const NONE = "none";
@@ -63,7 +63,7 @@ function chosenModel(settings: ModelSettings, provider: ConnectionProvider) {
 }
 
 /** A model name: suggestions where there are any, and free text always. */
-function ModelField({
+export function ModelField({
   label,
   provider,
   value,

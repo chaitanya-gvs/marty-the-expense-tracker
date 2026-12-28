@@ -38,6 +38,7 @@ from src.apis.schemas.workflow import (
 from src.services.database_manager.connection import get_session_factory
 from src.services.database_manager.operations import StatementLogOperations
 from src.services.orchestrator.statement_workflow import StatementWorkflow
+from src.services.statement_processor import held
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -101,6 +102,11 @@ class _JobState:
 
 _jobs: Dict[str, _JobState] = {}
 _active_job_id: Optional[str] = None
+
+
+def is_active() -> bool:
+    """Whether a job runs or is about to. Its slot is taken when it is created."""
+    return _active_job_id is not None
 
 
 def _get_active_job() -> Optional[_JobState]:
@@ -316,6 +322,13 @@ async def start_workflow(request: Request, req: WorkflowRunRequest):
             status_code=409,
             detail=f"Workflow job '{active.job_id}' is already running. "
                    f"Wait for it to finish or check its status at /workflow/{active.job_id}/status",
+        )
+
+    # Both would extract or save the same statement. No await between here and taking the slot.
+    if held.is_busy():
+        raise HTTPException(
+            status_code=409,
+            detail="A held statement is being accepted or extracted again. Try again when that finishes.",
         )
 
     job_id = str(uuid.uuid4())

@@ -5,6 +5,7 @@ statement is kept under ``held/``, apart from those whose rows may be saved. One
 whose check is not in the log yet waits under ``unrecorded/``, next to the check.
 """
 
+import asyncio
 import json
 import shutil
 from pathlib import Path
@@ -91,8 +92,9 @@ async def upload(cloud_storage: Any, path: Path, job_id: Optional[str] = None) -
         if not allowed:
             logger.warning(f"Not uploading kept CSV {cloud_path}: it does not match the statement's last check")
             return None
-        result = cloud_storage.upload_file(
-            local_file_path=str(path), cloud_path=cloud_path, content_type="text/csv"
+        result = await asyncio.to_thread(
+            cloud_storage.upload_file,
+            local_file_path=str(path), cloud_path=cloud_path, content_type="text/csv",
         )
         if not result.get("success"):
             logger.warning(f"Failed to upload kept CSV {cloud_path}: {result.get('error')}")

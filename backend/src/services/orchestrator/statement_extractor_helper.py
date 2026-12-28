@@ -199,111 +199,9 @@ class StatementExtractorHelper:
             if is_empty_statement(unlocked_path, parser_key):
                 return await self._record_empty_statement(log_key, normalized_filename, account_nickname, job_id)
 
-            # Extract data from unlocked PDF
-            document_extractor = await self.get_document_extractor()
-            self.emit(
-                "extraction_started", "extraction",
-                f"Extracting transactions from {normalized_filename} ({account_nickname})",
-                data={"filename": normalized_filename, "account": account_nickname},
+            return await self.extract(
+                unlocked_path, statement_data, await self.get_document_extractor(), log_key, job_id
             )
-            # In a thread: it can take minutes, and the server has one event loop.
-            extraction_result = await asyncio.to_thread(
-                document_extractor.extract_from_pdf,
-                pdf_path=unlocked_path,
-                parser_key=parser_key,
-                account_slug=account_slug,
-                save_results=True,
-                email_date=statement_data.get("email_date"),
-            )
-
-            # Emit page-filter diagnostics so the UI can show which pages were sent for extraction
-            kept_pages = extraction_result.get("kept_pages")
-            if kept_pages is not None:
-                fallback = extraction_result.get("page_filter_fallback", False)
-                self.emit(
-                    "pdf_pages_filtered", "pdf_page_filter",
-                    f"Page filter: kept {len(kept_pages)} page(s) from {normalized_filename}"
-                    + (" (fallback: all pages)" if fallback else f" — pages {[p + 1 for p in kept_pages]}"),
-                    data={
-                        "filename": normalized_filename,
-                        "kept_pages": [p + 1 for p in kept_pages],
-                        "kept_count": len(kept_pages),
-                        "fallback": fallback,
-                    },
-                )
-
-            if extraction_result.get("success"):
-                if extraction_result.get("saved_path"):
-                    check = await self._check(extraction_result["saved_path"], unlocked_path, account_slug, parser_key)
-                    # Copies of an earlier extraction, which this one replaces.
-                    pending_csv.discard(log_key)
-                    if not await self._record_check(check, extraction_result, log_key):
-                        self._emit_unrecorded(normalized_filename)
-                        return None
-                    if not check.ok:
-                        return await self._hold(
-                            check, extraction_result, log_key, statement_data, unlocked_path, job_id
-                        )
-
-                    csv_cloud_path = self._upload_csv(
-                        extraction_result["saved_path"], extraction_result["csv_intended_cloud_path"],
-                        account_slug, unlocked_path,
-                    )
-                    # Only the file the log names may be saved, so an unnamed one is not stored.
-                    if csv_cloud_path and await StatementLogOperations.update_status(
-                        log_key, "csv_stored", csv_cloud_path=csv_cloud_path, job_id=job_id
-                    ):
-                        extraction_result["csv_cloud_path"] = csv_cloud_path
-
-                logger.info(f"Extracted data from: {normalized_filename}", extra=self.log_extra())
-                self.emit(
-                    "extraction_complete", "extraction",
-                    f"Extracted data from {normalized_filename}",
-                    level="success",
-                    data={
-                        "filename": normalized_filename,
-                        "account": account_nickname,
-                        "csv_cloud_path": extraction_result.get("csv_cloud_path"),
-                        "row_count": extraction_result.get("row_count"),
-                    },
-                )
-                # Only advance the log status when an actual CSV was produced.
-                # If no CSV was saved (e.g. parse failure), leave the status at
-                # pdf_unlocked so the next run knows to retry extraction.
-                csv_cloud_path = extraction_result.get("csv_cloud_path")
-                saved_path = extraction_result.get("saved_path")
-                if saved_path and not csv_cloud_path:
-                    self._keep_csv(saved_path, extraction_result.get("csv_intended_cloud_path"), normalized_filename)
-                    await StatementLogOperations.update_status(log_key, "csv_extracted", job_id=job_id)
-                elif not saved_path:
-                    logger.warning(
-                        f"Extraction succeeded but no CSV was produced for {normalized_filename} — log status NOT advanced",
-                        extra=self.log_extra(),
-                    )
-                return extraction_result
-            else:
-                logger.error(
-                    f"Failed to extract data from: {normalized_filename}",
-                    exc_info=True,
-                    extra=self.log_extra(),
-                )
-                self.emit(
-                    "extraction_failed", "extraction",
-                    f"Failed to extract data from {normalized_filename}",
-                    level="error",
-                    data={"filename": normalized_filename, "account": account_nickname},
-                )
-                try:
-                    await StatementLogOperations.set_error(
-                        log_key, f"Extraction failed: {extraction_result.get('error', 'unknown error')}"
-                    )
-                except Exception:
-                    logger.warning(
-                        f"Failed to set error in log for {log_key}",
-                        exc_info=True,
-                        extra=self.log_extra(),
-                    )
-                return None
 
         except NoModelConfigured:
             raise  # the same for every statement, so the caller stops
@@ -329,6 +227,129 @@ class StatementExtractorHelper:
                     )
             return None
 
+    async def extract(
+        self,
+        unlocked_path: str,
+        statement_data: Dict[str, Any],
+        document_extractor: StatementExtractor,
+        log_key: str,
+        job_id: Optional[str],
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Extract an unlocked statement, check its rows, and store or hold its CSV.
+
+        Returns the extraction with ``csv_cloud_path`` if it was stored,
+        ``{"held": True}``, or None if it failed, which the log then says.
+        """
+        normalized_filename = statement_data["normalized_filename"]
+        account_slug = statement_data["account_slug"]
+        parser_key = statement_data["parser_key"]
+        account_nickname = statement_data["account_nickname"]
+        self.emit(
+            "extraction_started", "extraction",
+            f"Extracting transactions from {normalized_filename} ({account_nickname})",
+            data={"filename": normalized_filename, "account": account_nickname},
+        )
+        # In a thread: it can take minutes, and the server has one event loop.
+        extraction_result = await asyncio.to_thread(
+            document_extractor.extract_from_pdf,
+            pdf_path=unlocked_path,
+            parser_key=parser_key,
+            account_slug=account_slug,
+            save_results=True,
+            email_date=statement_data.get("email_date"),
+        )
+
+        # Emit page-filter diagnostics so the UI can show which pages were sent for extraction
+        kept_pages = extraction_result.get("kept_pages")
+        if kept_pages is not None:
+            fallback = extraction_result.get("page_filter_fallback", False)
+            self.emit(
+                "pdf_pages_filtered", "pdf_page_filter",
+                f"Page filter: kept {len(kept_pages)} page(s) from {normalized_filename}"
+                + (" (fallback: all pages)" if fallback else f" — pages {[p + 1 for p in kept_pages]}"),
+                data={
+                    "filename": normalized_filename,
+                    "kept_pages": [p + 1 for p in kept_pages],
+                    "kept_count": len(kept_pages),
+                    "fallback": fallback,
+                },
+            )
+
+        if extraction_result.get("success"):
+            if extraction_result.get("saved_path"):
+                check = await self._check(extraction_result["saved_path"], unlocked_path, account_slug, parser_key)
+                # Copies of an earlier extraction, which this one replaces.
+                pending_csv.discard(log_key)
+                if not await self._record_check(check, extraction_result, log_key):
+                    self._emit_unrecorded(normalized_filename)
+                    return None
+                if not check.ok:
+                    return await self._hold(
+                        check, extraction_result, log_key, statement_data, unlocked_path, job_id
+                    )
+
+                csv_cloud_path = await asyncio.to_thread(
+                    self._upload_csv,
+                    extraction_result["saved_path"], extraction_result["csv_intended_cloud_path"],
+                    account_slug, unlocked_path,
+                )
+                # Only the file the log names may be saved, so an unnamed one is not stored.
+                if csv_cloud_path and await StatementLogOperations.update_status(
+                    log_key, "csv_stored", csv_cloud_path=csv_cloud_path, job_id=job_id
+                ):
+                    extraction_result["csv_cloud_path"] = csv_cloud_path
+
+            logger.info(f"Extracted data from: {normalized_filename}", extra=self.log_extra())
+            self.emit(
+                "extraction_complete", "extraction",
+                f"Extracted data from {normalized_filename}",
+                level="success",
+                data={
+                    "filename": normalized_filename,
+                    "account": account_nickname,
+                    "csv_cloud_path": extraction_result.get("csv_cloud_path"),
+                    "row_count": extraction_result.get("row_count"),
+                },
+            )
+            # Only advance the log status when an actual CSV was produced.
+            # If no CSV was saved (e.g. parse failure), leave the status at
+            # pdf_unlocked so the next run knows to retry extraction.
+            csv_cloud_path = extraction_result.get("csv_cloud_path")
+            saved_path = extraction_result.get("saved_path")
+            if saved_path and not csv_cloud_path:
+                self._keep_csv(saved_path, extraction_result.get("csv_intended_cloud_path"), normalized_filename)
+                await StatementLogOperations.update_status(log_key, "csv_extracted", job_id=job_id)
+            elif not saved_path:
+                logger.warning(
+                    f"Extraction succeeded but no CSV was produced for {normalized_filename} — log status NOT advanced",
+                    extra=self.log_extra(),
+                )
+            return extraction_result
+        else:
+            logger.error(
+                f"Failed to extract data from: {normalized_filename}",
+                exc_info=True,
+                extra=self.log_extra(),
+            )
+            self.emit(
+                "extraction_failed", "extraction",
+                f"Failed to extract data from {normalized_filename}",
+                level="error",
+                data={"filename": normalized_filename, "account": account_nickname},
+            )
+            try:
+                await StatementLogOperations.set_error(
+                    log_key, f"Extraction failed: {extraction_result.get('error', 'unknown error')}"
+                )
+            except Exception:
+                logger.warning(
+                    f"Failed to set error in log for {log_key}",
+                    exc_info=True,
+                    extra=self.log_extra(),
+                )
+            return None
+
     async def _check(
         self, csv_file: str, unlocked_pdf: str, account_slug: str, parser_key: str
     ) -> Reconciliation:
@@ -348,7 +369,7 @@ class StatementExtractorHelper:
             logger.error(f"Could not standardize {Path(csv_file).name}", exc_info=True, extra=self.log_extra())
             rows = []
         try:
-            totals = read_totals(unlocked_pdf, parser_key)
+            totals = await asyncio.to_thread(read_totals, unlocked_pdf, parser_key)
         except Exception:
             logger.error(f"Could not read the totals of {Path(csv_file).name}", exc_info=True, extra=self.log_extra())
             totals = None
@@ -425,7 +446,9 @@ class StatementExtractorHelper:
         held_path = self._held_path(extraction_result["csv_intended_cloud_path"], log_key)
 
         if not (
-            self._upload_csv(saved_path, held_path, statement_data["account_slug"], source_pdf)
+            await asyncio.to_thread(
+                self._upload_csv, saved_path, held_path, statement_data["account_slug"], source_pdf
+            )
             and await StatementLogOperations.update_status(log_key, "held", held_csv_path=held_path, job_id=job_id)
         ):
             self._keep_csv(saved_path, held_path, filename)

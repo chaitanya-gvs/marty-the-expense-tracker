@@ -107,6 +107,7 @@ function eventToStatus(event: WorkflowEvent): TaskStatus {
   if (
     e === "extraction_skipped" ||
     e === "pdf_skipped_no_account" ||
+    e === "pdf_skipped_held" ||
     e.endsWith("_skipped") ||
     (e === "email_search_complete" &&
       (event.data as { downloaded_count?: number }).downloaded_count === 0)
@@ -119,6 +120,7 @@ function eventToStatus(event: WorkflowEvent): TaskStatus {
     e.endsWith("_unlocked") ||
     e.endsWith("_downloaded") ||
     e === "pdf_pages_filtered" ||
+    e === "statement_held" ||
     e === "token_refresh_complete" ||
     level === "success"
   ) {
@@ -156,6 +158,9 @@ const SUBTASK_LABELS: Record<string, string> = {
   standardize: "Standardize transactions",
   db_insert: "Insert to database",
 };
+
+/** Replaces the extract step's label once one of its statements is held. */
+const HELD_LABEL = "Extract transactions (held for review)";
 
 const SUBTASK_ORDER = ["download", "unlock", "filter", "extract", "upload"];
 
@@ -393,6 +398,7 @@ export function buildTaskTree(events: WorkflowEvent[]): WorkflowTask[] {
             const step = ensureAccountPipelineStep(accountSub, stepId);
             step.events.push(event);
             step.status = eventToStatus(event);
+            if (e === "statement_held") step.label = HELD_LABEL;
             accountSub.subtasks = accountSub.subtasks ?? [];
             accountSub.status = worstStatus(accountSub.subtasks.map((s) => s.status));
             parent.status = worstStatus(parent.subtasks.map((s) => s.status));

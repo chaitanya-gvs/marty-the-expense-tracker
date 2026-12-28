@@ -564,6 +564,42 @@ export interface ModelConnectionInput {
   model?: string;
 }
 
+/** An extracted row. With a `skip_reason` it cannot be saved, and only `description` is set. */
+export interface HeldRow {
+  date: string | null;
+  description: string;
+  amount: number | null;
+  direction: "debit" | "credit" | null;
+  skip_reason: string | null;
+}
+
+/** A statement held because its rows do not add up. Amounts are decimal strings, null when unknown. */
+export interface HeldStatement {
+  id: string;
+  account: string;
+  month: string | null;
+  reason: "matched" | "mismatch" | "no_totals" | "parse_failed" | null;
+  printed_debits: string | null;
+  printed_credits: string | null;
+  printed_change: string | null;
+  extracted_debits: string | null;
+  extracted_credits: string | null;
+  extracted_change: string | null;
+  difference: string | null;
+  provider: string | null;
+  model: string | null;
+  cost_usd: number | null;
+  /** Null if they could not be read. */
+  rows: HeldRow[] | null;
+  saved_count: number;
+  unsaved_count: number;
+  can_accept: boolean;
+  can_reextract: boolean;
+  in_progress: "accept" | "reextract" | null;
+  last_error: string | null;
+  updated_at: string;
+}
+
 export interface ModelTestResult {
   provider: ConnectionProvider;
   model: string | null;

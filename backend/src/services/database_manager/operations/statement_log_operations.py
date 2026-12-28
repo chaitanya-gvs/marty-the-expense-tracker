@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from typing import Any, List, Optional
+from uuid import UUID
 
 from sqlalchemy import text
 
@@ -257,6 +258,74 @@ class StatementLogOperations:
                 """)
             )
             return {row.normalized_filename: dict(row._mapping) for row in result.fetchall()}
+
+    @staticmethod
+    async def get_held() -> List[dict]:
+        """The whole row of every held statement, latest month first. Raises if they cannot be read."""
+        async with get_session_factory()() as session:
+            result = await session.execute(
+                text("""
+                    SELECT * FROM statement_processing_log
+                    WHERE status = 'held'
+                    ORDER BY statement_month DESC NULLS LAST, normalized_filename
+                """)
+            )
+            return [dict(row._mapping) for row in result.fetchall()]
+
+    @staticmethod
+    async def get_log_by_id(statement_id: UUID) -> Optional[dict]:
+        """One statement's whole row by its id, or None. Raises if it cannot be read."""
+        async with get_session_factory()() as session:
+            result = await session.execute(
+                text("SELECT * FROM statement_processing_log WHERE id = :id"), {"id": statement_id}
+            )
+            row = result.fetchone()
+            return dict(row._mapping) if row else None
+
+    @staticmethod
+    async def accept_held(normalized_filename: str, csv_cloud_path: str) -> bool:
+        """
+        Let a held statement's rows be saved from ``csv_cloud_path``. The original reason stays.
+
+        One conditional write, so of two callers only one gets True. Everything
+        saving needs is in it: if the server stops right after, the next run
+        saves the statement.
+        """
+        async with get_session_factory()() as session:
+            result = await session.execute(
+                text("""
+                    UPDATE statement_processing_log
+                    SET status = 'csv_stored',
+                        csv_cloud_path = :csv_cloud_path,
+                        reconciliation = reconciliation || '{"accepted": true}'::jsonb,
+                        last_error = NULL,
+                        updated_at = now()
+                    WHERE normalized_filename = :normalized_filename AND status = 'held'
+                    RETURNING id
+                """),
+                {"normalized_filename": normalized_filename, "csv_cloud_path": csv_cloud_path},
+            )
+            accepted = result.fetchone() is not None
+            await session.commit()
+            return accepted
+
+    @staticmethod
+    async def undo_accept(normalized_filename: str, error: str) -> None:
+        """Hold an accepted statement again because its rows could not be saved."""
+        async with get_session_factory()() as session:
+            await session.execute(
+                text("""
+                    UPDATE statement_processing_log
+                    SET status = 'held',
+                        csv_cloud_path = NULL,
+                        reconciliation = reconciliation - 'accepted',
+                        last_error = :error,
+                        updated_at = now()
+                    WHERE normalized_filename = :normalized_filename AND status = 'csv_stored'
+                """),
+                {"normalized_filename": normalized_filename, "error": error},
+            )
+            await session.commit()
 
     @staticmethod
     async def get_held_months(account_id: str) -> List[str]:

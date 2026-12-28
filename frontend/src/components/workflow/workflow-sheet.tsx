@@ -944,6 +944,7 @@ interface CompletionData {
   statement_inserted?: number;
   splitwise_transactions?: number;
   review_queue_total?: number;
+  statements_held?: number;
   dedup_confirmed?: number;
   errors?: number;
 }
@@ -958,6 +959,11 @@ function CompletionSummary({ data, status }: { data: CompletionData; status: Wor
       label: "Needs review",
       value: data.review_queue_total ?? 0,
       highlight: (data.review_queue_total ?? 0) > 0,
+    },
+    {
+      label: "Statements held",
+      value: data.statements_held ?? 0,
+      highlight: (data.statements_held ?? 0) > 0,
     },
   ];
   const hasErrors = (data.errors ?? 0) > 0;
