@@ -369,7 +369,7 @@ def _refresh_raises(monkeypatch, *args):
     ("invalid_grant", "needs_reconnect"),
     ("invalid_client", "needs_reconnect"),
     ("invalid_scope", "needs_reconnect"),
-    ("unauthorized_client", "connected"),
+    ("unauthorized_client", "needs_reconnect"),
     ("internal_failure", "connected"),
 ])
 def test_only_rejected_credentials_are_flagged(env_token, monkeypatch, code, status):
@@ -405,3 +405,28 @@ async def test_a_refresh_in_a_worker_thread_is_saved(scratch_db, env_token, monk
     await asyncio.to_thread(TokenManager().get_valid_credentials)
     await store.flush()
     assert [row.status for row in await _rows()] == ["connected"]
+
+
+@pytest.mark.parametrize("old_source", ["app", "env"])
+async def test_a_reconnect_during_a_failing_refresh_is_not_flagged(
+    scratch_db, env_token, monkeypatch, old_source
+):
+    """The new connection is saved after the failing token was found to be current."""
+    await store.load()
+    if old_source == "app":
+        await store.save_connection("primary", "rt-old", "a@example.com")
+    _refresh_raises(monkeypatch, "invalid_grant", {"error": "invalid_grant"})
+    loop = asyncio.get_running_loop()
+    mark = store.mark_needs_reconnect
+
+    def reconnect_then_mark(*args, **kwargs):
+        saving = store.save_connection("primary", "rt-new", "a@example.com")
+        asyncio.run_coroutine_threadsafe(saving, loop).result(timeout=10)
+        mark(*args, **kwargs)
+
+    monkeypatch.setattr(store, "mark_needs_reconnect", reconnect_then_mark)
+    await asyncio.to_thread(TokenManager().get_valid_credentials)
+    await store.flush()
+
+    assert store.get_connection("primary").status == "connected"
+    assert [(row.status, row.last_error) for row in await _rows()] == [("connected", None)]

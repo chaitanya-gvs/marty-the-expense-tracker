@@ -242,41 +242,64 @@ class CredentialStore:
         self._env_errors.pop(slot, None)
         self._drop_cached_tokens(slot)
 
-    def mark_needs_reconnect(self, slot: str, error: str) -> None:
-        """Record a rejected refresh token. Callable from sync code."""
-        error = str(error)[:500]
-        if slot not in self._connections:
-            # .env tokens have no row; remembered until a refresh works or a restart.
-            self._env_errors[slot] = error
-            return
-        self._set_status(slot, NEEDS_RECONNECT, error)
+    def mark_needs_reconnect(
+        self, slot: str, error: str, expected: Optional[tuple[str, str]] = None
+    ) -> None:
+        """
+        Record a rejected refresh token. Callable from sync code.
 
-    def mark_connected(self, slot: str) -> None:
+        ``expected`` is the (refresh token, client id) that failed; a slot that
+        has moved on to other credentials is left alone.
+        """
+        self._on_loop(self._set_status, slot, NEEDS_RECONNECT, str(error)[:500], expected)
+
+    def mark_connected(self, slot: str, expected: Optional[tuple[str, str]] = None) -> None:
         """Record that the slot's refresh token works. Callable from sync code."""
-        connection = self._connections.get(slot)
-        if connection is None:
-            self._env_errors.pop(slot, None)
-        elif (connection.status, connection.last_error) != (CONNECTED, None):
-            self._set_status(slot, CONNECTED, None)
+        self._on_loop(self._set_status, slot, CONNECTED, None, expected)
 
     async def flush(self) -> None:
         """Wait for statuses still being saved."""
         await asyncio.gather(*self._pending)
 
-    def _set_status(self, slot: str, status: str, error: Optional[str]) -> None:
-        self._connections[slot] = replace(self._connections[slot], status=status, last_error=error)
+    def _on_loop(self, function, *args) -> None:
+        """
+        Run on the event loop, where connections are replaced, so that a worker
+        thread cannot check the credentials and then write over newer ones.
+        """
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            if self._loop is None or not self._loop.is_running():
-                logger.warning("No event loop: Gmail %s status not saved", slot)
+            if self._loop is not None and self._loop.is_running():
+                self._loop.call_soon_threadsafe(function, *args)
                 return
-            self._loop.call_soon_threadsafe(self._start_persist, slot)
-        else:
+        function(*args)
+
+    def _set_status(
+        self, slot: str, status: str, error: Optional[str], expected: Optional[tuple[str, str]]
+    ) -> None:
+        if expected is not None:
+            current = self.get(slot)
+            if current is None or (current.refresh_token, current.client_id) != expected:
+                return
+        connection = self._connections.get(slot)
+        if connection is None:
+            # .env tokens have no row; remembered until a refresh works or a restart.
+            if error is None:
+                self._env_errors.pop(slot, None)
+            else:
+                self._env_errors[slot] = error
+            return
+        if (connection.status, connection.last_error) == (status, error):
+            return
+        self._connections[slot] = replace(connection, status=status, last_error=error)
+        try:
             self._start_persist(slot)
+        except RuntimeError:
+            logger.warning("No event loop: Gmail %s status not saved", slot)
 
     def _start_persist(self, slot: str) -> None:
-        task = asyncio.get_running_loop().create_task(self._persist_status(slot))
+        loop = asyncio.get_running_loop()  # raises before the coroutine is created
+        task = loop.create_task(self._persist_status(slot))
         self._pending.add(task)
         task.add_done_callback(self._pending.discard)
 

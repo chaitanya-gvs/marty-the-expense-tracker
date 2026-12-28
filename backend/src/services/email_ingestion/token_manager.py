@@ -25,7 +25,7 @@ logger = get_logger(__name__)
 
 # Google's codes for credentials it will keep rejecting. Anything else, such as a
 # gateway error page, may work on the next try.
-REJECTED_CODES = {"invalid_grant", "invalid_client", "invalid_scope"}
+REJECTED_CODES = {"invalid_grant", "invalid_client", "invalid_scope", "unauthorized_client"}
 
 
 def _oauth_error_code(error: RefreshError) -> str:
@@ -67,21 +67,17 @@ class TokenManager:
     
     def _record_refresh_error(self, credentials: Credentials, error: RefreshError) -> None:
         """Flag the connection if Google rejected the token that is still current."""
-        rejected = not error.retryable and _oauth_error_code(error) in REJECTED_CODES
-        if not rejected or not self._is_current(credentials):
+        if error.retryable or _oauth_error_code(error) not in REJECTED_CODES:
             return
-        credential_store.mark_needs_reconnect(self.account_id, str(error.args[0]))
+        credential_store.mark_needs_reconnect(
+            self.account_id, str(error.args[0]),
+            expected=(credentials.refresh_token, credentials.client_id),
+        )
 
     def _record_refresh_success(self, credentials: Credentials) -> None:
         """Clear the flag once the current token works again."""
-        if self._is_current(credentials):
-            credential_store.mark_connected(self.account_id)
-
-    def _is_current(self, credentials: Credentials) -> bool:
-        """Whether these are still the slot's token and client."""
-        stored = credential_store.get(self.account_id)
-        return stored is not None and (stored.refresh_token, stored.client_id) == (
-            credentials.refresh_token, credentials.client_id
+        credential_store.mark_connected(
+            self.account_id, expected=(credentials.refresh_token, credentials.client_id)
         )
     
     def _is_token_expired(self, credentials: Credentials) -> bool:
