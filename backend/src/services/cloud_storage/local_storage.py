@@ -56,7 +56,11 @@ class LocalStorageService:
             os.close(handle)
             try:
                 shutil.copyfile(source, temporary)
+                # On disk before it takes its name, so a power cut leaves no empty file.
+                with open(temporary, "rb") as written:
+                    os.fsync(written.fileno())
                 os.replace(temporary, target)
+                secret_box._fsync_directory(target.parent)
             finally:
                 Path(temporary).unlink(missing_ok=True)
             logger.info(f"Stored {source.name} as {cloud_path}")

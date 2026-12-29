@@ -1,12 +1,14 @@
 """Storage on the server's own disk, and which storage is used."""
+import os
 import shutil
+from pathlib import Path
 
 import pytest
 
 from src.services.cloud_storage import factory
 from src.services.cloud_storage.local_storage import LocalStorageService
 from src.utils import secret_box
-from src.utils.settings import get_settings
+from src.utils.settings import Settings, get_settings
 
 
 @pytest.fixture
@@ -175,3 +177,30 @@ async def test_source_pdf_is_served_from_local_disk(configure, monkeypatch, tmp_
 
     with open(response.path, "rb") as served:
         assert served.read() == b"%PDF-local"
+
+
+@pytest.mark.parametrize("committed", ["configs/.env", ".env.example", "../.env.example"])
+def test_committed_config_points_at_no_bucket(monkeypatch, committed):
+    for name in ("STORAGE_BACKEND", "GOOGLE_CLOUD_PROJECT_ID", "GOOGLE_CLOUD_BUCKET_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    path = Path(__file__).resolve().parents[1] / committed
+    assert path.is_file()
+
+    settings = Settings(_env_file=str(path))
+
+    assert not settings.GOOGLE_CLOUD_PROJECT_ID
+    assert not settings.GOOGLE_CLOUD_BUCKET_NAME
+
+
+def test_a_stored_file_is_on_disk_before_it_takes_its_name(storage, tmp_path, monkeypatch):
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd)))
+    monkeypatch.setattr(os, "replace", lambda a, b: (events.append("replace"), real_replace(a, b)))
+    source = tmp_path / "source"
+    source.write_bytes(b"data")
+
+    assert storage.upload_file(source, "a/b.csv")["success"]
+
+    assert events.index("fsync") < events.index("replace") < len(events) - 1
+    assert events[-1] == "fsync"
