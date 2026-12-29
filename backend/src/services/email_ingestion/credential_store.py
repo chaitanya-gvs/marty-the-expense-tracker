@@ -40,6 +40,9 @@ CONNECTED = "connected"
 NEEDS_RECONNECT = "needs_reconnect"
 
 Source = Literal["app", "env"]
+Method = Literal["oauth", "app_password"]
+OAUTH: Method = "oauth"
+APP_PASSWORD: Method = "app_password"
 
 
 @dataclass
@@ -52,6 +55,13 @@ class GmailCredentials:
 
 
 @dataclass
+class AppPasswordCredentials:
+    slot: str
+    email: str
+    password: str = field(repr=False)
+
+
+@dataclass
 class ConnectionInfo:
     """What may be shown about a slot; holds no secrets."""
 
@@ -60,13 +70,15 @@ class ConnectionInfo:
     email: Optional[str]
     status: str
     last_error: Optional[str]
+    method: Method = OAUTH
 
 
 @dataclass
 class _AppConnection:
     email: Optional[str]
-    refresh_token: str = field(repr=False)
-    stored_token: str = field(repr=False)  # as encrypted in the database
+    method: Method
+    secret: str = field(repr=False)  # refresh token or app password
+    stored_secret: str = field(repr=False)  # as encrypted in the database
     status: str
     last_error: Optional[str]
 
@@ -88,7 +100,10 @@ async def encrypted_samples() -> list[str]:
     """
     samples = []
     async with get_session_factory()() as session:
-        for column in (GmailConnection.refresh_token, AppSetting.value, LlmConnection.api_key):
+        for column in (
+            GmailConnection.refresh_token, GmailConnection.app_password,
+            AppSetting.value, LlmConnection.api_key,
+        ):
             sample = await session.scalar(
                 select(column).where(column.startswith(PREFIX)).limit(1)
             )
@@ -119,16 +134,17 @@ class CredentialStore:
         client = None
         if saved.get(CLIENT_ID_KEY) and saved.get(CLIENT_SECRET_KEY):
             client = (saved[CLIENT_ID_KEY], decrypt(saved[CLIENT_SECRET_KEY]))
-        connections = {
-            row.slot: _AppConnection(
+        connections = {}
+        for row in rows:
+            stored = row.app_password if row.method == APP_PASSWORD else row.refresh_token
+            connections[row.slot] = _AppConnection(
                 email=row.email,
-                refresh_token=decrypt(row.refresh_token),
-                stored_token=row.refresh_token,
+                method=row.method,
+                secret=decrypt(stored),
+                stored_secret=stored,
                 status=row.status,
                 last_error=row.last_error,
             )
-            for row in rows
-        }
         self._client, self._connections = client, connections
         loop = asyncio.get_running_loop()
         if self._loop is not loop:
@@ -173,12 +189,14 @@ class CredentialStore:
     def get(self, slot: str) -> Optional[GmailCredentials]:
         connection = self._connections.get(slot)
         if connection is not None:
+            if connection.method != OAUTH:
+                return None  # and no .env fallback: the app's choice wins
             config = self.client_config()
             if config is None:
                 return None
             return GmailCredentials(
                 slot, config["web"]["client_id"], config["web"]["client_secret"],
-                connection.refresh_token, "app",
+                connection.secret, "app",
             )
         refresh_token = _env_settings(slot)[3]
         client = self.env_client(slot)
@@ -188,12 +206,21 @@ class CredentialStore:
 
     def is_connected(self, slot: str) -> bool:
         """Whether there are credentials to try; they may still need reconnecting."""
-        return self.get(slot) is not None
+        return self.get_app_password(slot) is not None or self.get(slot) is not None
+
+    def get_app_password(self, slot: str) -> Optional[AppPasswordCredentials]:
+        connection = self._connections.get(slot)
+        if connection is None or connection.method != APP_PASSWORD:
+            return None
+        return AppPasswordCredentials(slot, connection.email, connection.secret)
 
     def get_connection(self, slot: str) -> Optional[ConnectionInfo]:
         connection = self._connections.get(slot)
         if connection is not None:
-            return ConnectionInfo(slot, "app", connection.email, connection.status, connection.last_error)
+            return ConnectionInfo(
+                slot, "app", connection.email, connection.status, connection.last_error,
+                connection.method,
+            )
         if self.get(slot) is None:
             return None
         error = self._env_errors.get(slot)
@@ -212,7 +239,9 @@ class CredentialStore:
             await session.merge(AppSetting(key=CLIENT_ID_KEY, value=client_id))
             await session.merge(AppSetting(key=CLIENT_SECRET_KEY, value=encrypt(client_secret)))
             if previous_id != client_id:
-                await session.execute(update(GmailConnection).values(
+                await session.execute(update(GmailConnection).where(
+                    GmailConnection.method == OAUTH
+                ).values(
                     status=NEEDS_RECONNECT,
                     last_error="The OAuth client changed; connect this account again.",
                 ))
@@ -221,12 +250,23 @@ class CredentialStore:
         self._drop_cached_tokens("primary", "secondary")
 
     async def save_connection(self, slot: str, refresh_token: str, email: str) -> None:
+        """Connect the slot by Google sign-in, replacing an app password."""
+        await self._save(slot, OAUTH, refresh_token, email)
+
+    async def save_app_password(self, slot: str, email: str, password: str) -> None:
+        """Connect the slot by app password, replacing a Google sign-in."""
+        await self._save(slot, APP_PASSWORD, password, email)
+
+    async def _save(self, slot: str, method: Method, secret: str, email: str) -> None:
         await self._check_key()
         async with get_session_factory()() as session:
+            stored = encrypt(secret)
             await session.merge(GmailConnection(
                 slot=slot,
                 email=email,
-                refresh_token=encrypt(refresh_token),
+                method=method,
+                refresh_token=stored if method == OAUTH else None,
+                app_password=stored if method == APP_PASSWORD else None,
                 status=CONNECTED,
                 last_error=None,
             ))
@@ -250,15 +290,15 @@ class CredentialStore:
         self, slot: str, error: str, expected: Optional[tuple[str, str]] = None
     ) -> None:
         """
-        Record a rejected refresh token. Callable from sync code.
+        Record a rejected refresh token or app password. Callable from sync code.
 
-        ``expected`` is the (refresh token, client id) that failed; a slot that
-        has moved on to other credentials is left alone.
+        ``expected`` is the (refresh token, client id) or (app password, email)
+        that failed; a slot that has moved on to other credentials is left alone.
         """
         self._on_loop(self._set_status, slot, NEEDS_RECONNECT, str(error)[:500], expected)
 
     def mark_connected(self, slot: str, expected: Optional[tuple[str, str]] = None) -> None:
-        """Record that the slot's refresh token works. Callable from sync code."""
+        """Record that the slot's credentials work. Callable from sync code."""
         self._on_loop(self._set_status, slot, CONNECTED, None, expected)
 
     async def flush(self) -> None:
@@ -283,10 +323,8 @@ class CredentialStore:
     def _set_status(
         self, slot: str, status: str, error: Optional[str], expected: Optional[tuple[str, str]]
     ) -> None:
-        if expected is not None:
-            current = self.get(slot)
-            if current is None or (current.refresh_token, current.client_id) != expected:
-                return
+        if expected is not None and self._identity(slot) != expected:
+            return
         connection = self._connections.get(slot)
         if connection is None:
             # .env tokens have no row; remembered until a refresh works or a restart.
@@ -303,6 +341,14 @@ class CredentialStore:
         except RuntimeError:
             logger.warning("No event loop: Gmail %s status not saved", slot)
 
+    def _identity(self, slot: str) -> Optional[tuple[str, str]]:
+        """What the slot signs in with now, in the shape of ``expected``."""
+        password = self.get_app_password(slot)
+        if password is not None:
+            return password.password, password.email
+        current = self.get(slot)
+        return None if current is None else (current.refresh_token, current.client_id)
+
     def _start_persist(self, slot: str) -> None:
         loop = asyncio.get_running_loop()  # raises before the coroutine is created
         task = loop.create_task(self._persist_status(slot))
@@ -318,11 +364,16 @@ class CredentialStore:
                     return
                 async with get_session_factory()() as session:
                     # Matching the token leaves a newer connection alone.
+                    column = (
+                        GmailConnection.app_password
+                        if connection.method == APP_PASSWORD
+                        else GmailConnection.refresh_token
+                    )
                     await session.execute(
                         update(GmailConnection)
                         .where(
                             GmailConnection.slot == slot,
-                            GmailConnection.refresh_token == connection.stored_token,
+                            column == connection.stored_secret,
                         )
                         .values(status=connection.status, last_error=connection.last_error)
                     )
