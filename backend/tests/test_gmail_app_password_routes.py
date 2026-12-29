@@ -1,7 +1,10 @@
 """Connecting Gmail with an app password through /api/gmail. IMAP is always replaced."""
 import logging
+import threading
 
 import pytest
+
+from src.apis.routes import transaction_read_routes
 
 from src.services.email_ingestion.credential_store import credential_store as store
 from src.services.email_ingestion.errors import MailAuthError, MailError, MailUnavailable
@@ -106,3 +109,30 @@ async def test_status_reports_the_method_and_checks_the_password(client, imap):
 
     imap.error = MailAuthError("Gmail did not accept the app password")  # revoked
     assert (await _primary(client))["status"] == "needs_reconnect"
+
+
+@pytest.mark.parametrize("path", ["/api/transactions/t1/emails/search", "/api/transactions/t1/emails/abc"])
+async def test_reading_mail_for_a_transaction_does_not_block_the_app(client, monkeypatch, path):
+    threads = []
+
+    class Mail:
+        def search_emails_for_transaction(self, **kwargs):
+            threads.append(threading.current_thread())
+            return []
+
+        def get_email_content(self, message_id):
+            threads.append(threading.current_thread())
+            return {"id": message_id}
+
+    async def transaction(*args, **kwargs):
+        return {"transaction_date": "2025-12-01", "amount": 10}
+
+    def open_client(slot):
+        threads.append(threading.current_thread())  # signing in is network too
+        return Mail()
+
+    monkeypatch.setattr(transaction_read_routes, "handle_database_operation", transaction)
+    monkeypatch.setattr(transaction_read_routes, "open_mail_client", open_client)
+
+    assert (await client.get(path)).status_code == 200
+    assert threads and threading.main_thread() not in threads

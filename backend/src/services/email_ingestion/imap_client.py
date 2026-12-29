@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from email.message import Message
 from email.parser import BytesParser
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional, TypeVar
 
 from src.services.email_ingestion.client import EmailClient
 from src.services.email_ingestion.credential_store import credential_store
@@ -16,6 +16,10 @@ from src.utils.settings import get_settings
 logger = get_logger(__name__)
 
 SNIPPET_LENGTH = 200
+# Enough for the headers and the start of the text, which come before attachments.
+PREVIEW_BYTES = 64 * 1024
+
+T = TypeVar("T")
 
 
 class ImapEmailClient(EmailClient):
@@ -54,20 +58,33 @@ class ImapEmailClient(EmailClient):
             credential_store.mark_connected(self.account_id, expected=self._password)
         return True
 
-    def _fetch(self, message_id: str) -> tuple[Message, str]:
-        if self._last is None or self._last[0] != message_id:
-            raw, thread_id = self.session.fetch(message_id)
-            self._last = (message_id, BytesParser().parsebytes(raw), thread_id)
-        return self._last[1], self._last[2]
+    def _read(self, action: Callable[[], T]) -> T:
+        """A password rejected while reconnecting flags the slot too."""
+        try:
+            return action()
+        except MailAuthError as error:
+            if self._password:
+                credential_store.mark_needs_reconnect(
+                    self.account_id, str(error), expected=self._password
+                )
+            raise
+
+    def _fetch(self, message_id: str, preview: bool = False) -> tuple[Message, str]:
+        if self._last is not None and self._last[0] == message_id:
+            return self._last[1], self._last[2]
+        limit = PREVIEW_BYTES if preview else None
+        raw, thread_id = self._read(lambda: self.session.fetch(message_id, limit))
+        message = BytesParser().parsebytes(raw)
+        if not preview:  # a preview is not the whole message
+            self._last = (message_id, message, thread_id)
+        return message, thread_id
 
     def _list_ids(self, query: str, max_results: int) -> List[dict[str, Any]]:
-        return [
-            {"id": message_id, "threadId": thread_id}
-            for message_id, thread_id in self.session.search(query or "newer_than:100y", max_results)
-        ]
+        found = self._read(lambda: self.session.search(query or "newer_than:100y", max_results))
+        return [{"id": message_id, "threadId": thread_id} for message_id, thread_id in found]
 
     def _get_message(self, message_id: str, format: str = "full") -> dict[str, Any]:
-        message, thread_id = self._fetch(message_id)
+        message, thread_id = self._fetch(message_id, preview=format == "metadata")
         payload = mime_to_payload(message)
         resource = {"id": message_id, "threadId": thread_id, "payload": payload}
         if format == "metadata":
@@ -85,5 +102,5 @@ class ImapEmailClient(EmailClient):
         return attachment_bytes(self._fetch(message_id)[0], attachment_id)
 
     def _get_thread(self, thread_id: str) -> dict[str, Any]:
-        ids = self.session.thread_message_ids(thread_id)
+        ids = self._read(lambda: self.session.thread_message_ids(thread_id))
         return {"id": thread_id, "messages": [self._get_message(i) for i in ids]}

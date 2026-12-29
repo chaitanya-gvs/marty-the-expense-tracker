@@ -37,6 +37,7 @@ class FakeImap(socketserver.ThreadingTCPServer):
         self.searches: dict[str, list[int]] = {}  # query -> msgids; default: everything
         self.login_reply = "OK done"
         self.drops = 0  # how many UID commands to answer by hanging up
+        self.flag_updates = False  # send an unasked-for FLAGS line, as Gmail may
         self.commands: list[str] = []
         self.queries: list[str] = []
         self.logins = 0
@@ -112,12 +113,17 @@ class _Handler(socketserver.StreamRequestHandler):
                 found = [i for i, m in enumerate(messages, 1) if wanted is None or m.msgid in wanted]
             self.send("* SEARCH " + " ".join(map(str, found)) if found else "* SEARCH")
             return
+        if self.server.flag_updates:
+            self.send("* 1 FETCH (UID 1 FLAGS (\\Seen))")
+        partial = re.search(r"<0\.(\d+)>", command)
         for uid in map(int, command.split(" ")[2].split(",")):
             message = messages[uid - 1]
             head = f"* {uid} FETCH (X-GM-THRID {message.thrid} X-GM-MSGID {message.msgid} UID {uid}"
             if "BODY" in command:
-                self.send(f"{head} BODY[] {{{len(message.raw)}}}")
-                self.wfile.write(message.raw)
+                raw = message.raw[: int(partial[1])] if partial else message.raw
+                section = "BODY[]<0>" if partial else "BODY[]"
+                self.send(f"{head} {section} {{{len(raw)}}}")
+                self.wfile.write(raw)
                 self.send(")")
             else:
                 self.send(head + ")")

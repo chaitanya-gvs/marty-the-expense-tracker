@@ -7,7 +7,7 @@ import pytest
 
 from src.services.email_ingestion.client import EmailClient
 from src.services.email_ingestion.credential_store import credential_store as store
-from src.services.email_ingestion.errors import MailUnavailable
+from src.services.email_ingestion.errors import MailAuthError, MailUnavailable
 from src.services.email_ingestion.factory import open_mail_client
 from src.services.email_ingestion.imap_client import ImapEmailClient
 from src.services.email_ingestion.imap_session import ImapSession
@@ -222,3 +222,53 @@ async def test_statement_workflow_prepares_an_app_password_slot(mailbox, gmail_e
 
     assert await workflow._refresh_all_tokens() is True
     assert workflow._refreshed_accounts == {"primary"}
+
+
+async def test_rejection_while_reconnecting_flags_the_slot(scratch_db, gmail_env, mailbox):
+    await store.save_app_password("primary", EMAIL, PASSWORD)
+    server, client = mailbox(b"Subject: hi\r\n\r\n")
+    assert client.ensure_ready() is True
+
+    server.drops = 1
+    server.login_reply = "NO [AUTHENTICATIONFAILED] Invalid credentials"
+    with pytest.raises(MailAuthError):
+        client.get_email_content(ID)
+
+    assert store.get_connection("primary").status == "needs_reconnect"
+    await store.flush()
+
+
+def test_search_results_do_not_download_whole_messages(mailbox, gmail_env):
+    message = _mail()
+    message.set_content("plain words\n")
+    message.add_attachment(b"%PDF" + b"0" * 500_000, maintype="application", subtype="pdf", filename="big.pdf")
+    server, client = mailbox(message.as_bytes())
+
+    found = client.search_emails_for_transaction("2025-12-01", 10.0)
+
+    assert (found[0]["subject"], found[0]["snippet"]) == ("Your statement", "plain words")
+    bodies = [c for c in server.commands if "BODY" in c]
+    assert bodies and all("BODY.PEEK[]<0.65536>" in c for c in bodies)
+    # The start of a message is not mistaken for the whole of it afterwards.
+    assert client.get_email_content(ID)["attachments"][0]["size"] == 500_004
+
+
+def test_a_flag_change_during_a_listing_is_ignored(mailbox, gmail_env):
+    server, client = mailbox(b"Subject: hi\r\n\r\n")
+    server.flag_updates = True
+
+    assert client.list_recent_alert_emails(alert_senders=["a@example.com"]) == [{"id": ID, "threadId": ID}]
+
+
+def test_file_names_written_as_raw_utf8(mailbox, gmail_env):
+    raw = (
+        'Subject: s\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\n'
+        'Content-Type: application/pdf; name="विवरण.pdf"\r\n'
+        'Content-Disposition: attachment; filename="विवरण.pdf"\r\n\r\n%PDF\r\n--b--\r\n'
+    ).encode()
+    _, client = mailbox(raw)
+
+    attachment = client.get_email_content(ID)["attachments"][0]
+
+    assert attachment["filename"] == "विवरण.pdf"
+    assert client.download_attachment(ID, attachment["attachment_id"]) == b"%PDF"

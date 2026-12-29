@@ -90,9 +90,14 @@ class ImapSession:
             return self._ids(uids[::-1][:limit])
         return self._run(action)
 
-    def fetch(self, message_id: str) -> tuple[bytes, str]:
-        """(RFC 822 bytes, thread id), looking in Trash and Spam too."""
+    def fetch(self, message_id: str, limit: Optional[int] = None) -> tuple[bytes, str]:
+        """
+        (RFC 822 bytes, thread id), looking in Trash and Spam too.
+
+        ``limit`` asks for only that many bytes from the start of the message.
+        """
         number = _number(message_id)
+        body = "BODY.PEEK[]" if limit is None else f"BODY.PEEK[]<0.{limit}>"
 
         def action():
             for flag in ("\\all", "\\trash", "\\junk"):
@@ -102,7 +107,7 @@ class ImapSession:
                 uids = self._uid("SEARCH", "X-GM-MSGID", str(number))[0].split()
                 if not uids:
                     continue
-                data = self._uid("FETCH", uids[0].decode(), "(X-GM-THRID BODY.PEEK[])")
+                data = self._uid("FETCH", uids[0].decode(), f"(X-GM-THRID {body})")
                 raw, text = None, b""
                 for item in data:
                     if isinstance(item, tuple):
@@ -211,9 +216,12 @@ class ImapSession:
         found = {}
         for item in data:
             text = item[0] if isinstance(item, tuple) else item
-            uid = text and _attribute("UID", text)
-            if uid:
-                found[uid.encode()] = (
-                    _hex(_attribute("X-GM-MSGID", text)), _hex(_attribute("X-GM-THRID", text))
-                )
+            if not text:
+                continue
+            # Gmail may slip in a line about flags, with a UID and no ids.
+            uid, message_id, thread_id = (
+                _attribute(name, text) for name in ("UID", "X-GM-MSGID", "X-GM-THRID")
+            )
+            if uid and message_id and thread_id:
+                found[uid.encode()] = (_hex(message_id), _hex(thread_id))
         return [found[uid] for uid in uids if uid in found]

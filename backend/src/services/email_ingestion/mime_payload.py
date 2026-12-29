@@ -22,7 +22,12 @@ def _text(value: str) -> str:
 
 
 def _filename(part: Message) -> str:
-    name = part.get_filename()
+    # get_filename() loses unencoded UTF-8, so decode the two headers it reads first.
+    headers = Message()
+    for key, value in part.raw_items():
+        if key.lower() in ("content-type", "content-disposition"):
+            headers[key] = str(value).encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    name = headers.get_filename()
     return _text(name) if name else ""
 
 

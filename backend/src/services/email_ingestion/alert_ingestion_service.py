@@ -7,7 +7,7 @@ from src.services.database_manager.operations.account_operations import AccountO
 from src.services.database_manager.operations.transaction_operations import TransactionOperations
 from src.services.email_ingestion.factory import open_mail_client
 from src.services.email_ingestion.dedup_service import DeduplicationService
-from src.services.email_ingestion.errors import MailUnavailable
+from src.services.email_ingestion.errors import MailError, MessageNotFound
 from src.services.email_ingestion.parsers import parser_registry
 from src.utils.logger import get_logger
 from src.utils.settings import get_settings
@@ -197,7 +197,10 @@ class AlertIngestionService:
                 transactions_to_insert.append(tx)
             except Exception as exc:
                 errors += 1
-                unread = unread or isinstance(exc, MailUnavailable)
+                # Anything wrong with the mailbox, rather than with this one message.
+                unread = unread or (
+                    isinstance(exc, MailError) and not isinstance(exc, MessageNotFound)
+                )
                 logger.error(
                     "Error processing email %s for %s", msg_id, nickname, exc_info=True
                 )

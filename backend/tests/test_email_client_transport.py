@@ -5,7 +5,12 @@ import pytest
 
 from src.services.email_ingestion import alert_ingestion_service
 from src.services.email_ingestion.client import EmailClient
-from src.services.email_ingestion.errors import MailUnavailable
+from src.services.email_ingestion.errors import (
+    MailAuthError,
+    MailError,
+    MailUnavailable,
+    MessageNotFound,
+)
 
 MESSAGE = {
     "id": "abc",
@@ -67,7 +72,13 @@ def test_failed_alert_listing_raises():
         client.list_recent_alert_emails(alert_senders=["alerts@example.com"])
 
 
-@pytest.mark.parametrize("error,advances", [(MailUnavailable("down"), False), (ValueError("odd"), True)])
+@pytest.mark.parametrize("error,advances", [
+    (MailUnavailable("down"), False),
+    (MailAuthError("rejected while reconnecting"), False),
+    (MailError("All Mail is hidden"), False),
+    (MessageNotFound("deleted meanwhile"), True),
+    (ValueError("odd"), True),
+])
 async def test_unreadable_mail_does_not_move_the_last_processed_time(error, advances):
     client = FakeTransport()
     client.get_email_content = MagicMock(side_effect=error)
