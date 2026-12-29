@@ -7,6 +7,7 @@ from src.services.database_manager.operations.account_operations import AccountO
 from src.services.database_manager.operations.transaction_operations import TransactionOperations
 from src.services.email_ingestion.client import EmailClient
 from src.services.email_ingestion.dedup_service import DeduplicationService
+from src.services.email_ingestion.errors import MailUnavailable
 from src.services.email_ingestion.parsers import parser_registry
 from src.utils.logger import get_logger
 from src.utils.settings import get_settings
@@ -147,6 +148,7 @@ class AlertIngestionService:
             return {"processed": 0, "inserted": 0, "skipped": 0, "errors": 1}
 
         processed = inserted = skipped = errors = 0
+        unread = False  # mail that should be tried again
         transactions_to_insert: List[Dict[str, Any]] = []
 
         # Bulk message ID check
@@ -193,8 +195,9 @@ class AlertIngestionService:
 
                 tx = self._build_transaction(parsed, account)
                 transactions_to_insert.append(tx)
-            except Exception:
+            except Exception as exc:
                 errors += 1
+                unread = unread or isinstance(exc, MailUnavailable)
                 logger.error(
                     "Error processing email %s for %s", msg_id, nickname, exc_info=True
                 )
@@ -246,7 +249,7 @@ class AlertIngestionService:
                 logger.error("Bulk insert failed for %s", nickname, exc_info=True)
 
         # Update watermark (skip in backfill mode)
-        if not since_date:
+        if not since_date and not unread:
             await AccountOperations.update_alert_last_processed_at(str(account["id"]))
 
         return {

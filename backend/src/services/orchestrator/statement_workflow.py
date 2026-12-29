@@ -22,7 +22,6 @@ from typing import Callable, Dict, List, Optional, Any, Set, Tuple
 
 import pandas as pd
 from dateutil.relativedelta import relativedelta
-from googleapiclient.discovery import build
 
 from src.services.accounts.resolver import (
     AmbiguousAccountError,
@@ -32,7 +31,6 @@ from src.services.accounts.resolver import (
 )
 from src.services.database_manager.operations import AccountOperations, StatementLogOperations, TransactionOperations
 from src.services.email_ingestion.client import EmailClient
-from src.services.email_ingestion.token_manager import TokenManager
 from src.services.cloud_storage.factory import get_storage
 from src.services.llm.settings_store import NoModelConfigured, resolve
 from src.services.statement_processor.base_extractor import StatementExtractor
@@ -316,21 +314,12 @@ class StatementWorkflow:
                 )
                 continue
             try:
-                token_manager = TokenManager(account_id)
-                credentials = token_manager.get_valid_credentials()
-                if credentials:
+                if self.email_clients[account_id].ensure_ready():
                     logger.info(
                         f"Successfully refreshed token for {account_id} account",
                         extra=self._log_extra(),
                     )
                     self._refreshed_accounts.add(account_id)
-                    if account_id in self.email_clients:
-                        self.email_clients[account_id].creds = credentials
-                        self.email_clients[account_id].service = build(
-                            "gmail", "v1",
-                            credentials=credentials,
-                            cache_discovery=False,
-                        )
                     self._emit(
                         "token_refresh_complete", "token_refresh",
                         f"Token refreshed for {account_id} account",
