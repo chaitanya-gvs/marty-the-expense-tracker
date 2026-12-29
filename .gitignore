@@ -31,3 +31,6 @@ node_modules/
 
 # Generated knowledge graph
 graphify-out/
+
+# Made by make backup-files
+backups/

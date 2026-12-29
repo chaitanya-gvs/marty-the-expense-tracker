@@ -57,8 +57,8 @@ own machine or network. No cost is reported for an own endpoint.
 
 The check extracts the latest statement of each account with the provider you
 name, compares the rows with the totals printed on the statement, and saves
-nothing. It needs a connected provider and Google Cloud Storage, and **the calls
-are paid**.
+nothing. It needs a connected provider and statements in
+[storage](storage-setup.md), and **the calls are paid**.
 
 ```bash
 # from backend/
