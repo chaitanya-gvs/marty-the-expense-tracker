@@ -301,7 +301,7 @@ async def test_other_gmail_routes_need_auth(anonymous, method, path, body):
 
 async def test_status_without_anything(client):
     body = (await client.get("/api/gmail/status")).json()
-    empty = {"connected": False, "email": None, "source": None, "status": None, "error": None}
+    empty = {"connected": False, "email": None, "source": None, "status": None, "error": None, "method": None}
     assert body == {
         "client_configured": False,
         "redirect_uri": "http://api.test/api/gmail/callback",
@@ -322,7 +322,7 @@ async def test_status_never_contains_secrets(configured, monkeypatch):
     assert response.json()["client_configured"] is True
     assert response.json()["connections"][0] == {
         "slot": "primary", "connected": True, "email": "a@example.com",
-        "source": "app", "status": "connected", "error": None,
+        "source": "app", "status": "connected", "error": None, "method": "oauth",
     }
 
 
