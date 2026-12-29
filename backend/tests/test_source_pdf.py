@@ -48,7 +48,7 @@ async def _fetch(tmp_path, files, account):
     async def get_transaction(_id):
         return transaction
 
-    with patch.object(routes, "GoogleCloudStorageService", lambda: storage), patch.object(
+    with patch.object(routes, "get_storage", lambda: storage), patch.object(
         routes.TransactionOperations, "get_transaction_by_id", get_transaction
     ):
         await routes.get_transaction_source_pdf("t1")

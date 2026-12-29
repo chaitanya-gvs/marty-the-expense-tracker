@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     DATA_DIR: str = str(DEFAULT_DATA_DIR)
     MARTY_SECRET_KEY: str | None = None
 
+    # Where statements and CSVs are kept: "auto", "local" or "gcs". Local files
+    # are under DATA_DIR/files; "auto" uses the bucket below if one is configured.
+    STORAGE_BACKEND: str = "auto"
+
     # Model providers. A key saved in the app wins over these.
     OPENAI_API_KEY: str | None = None
     ANTHROPIC_API_KEY: str | None = None

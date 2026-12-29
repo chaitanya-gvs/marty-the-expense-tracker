@@ -16,18 +16,15 @@ services:
     restart: unless-stopped
     ports: !reset []  # No host ports — only Caddy is externally reachable
     # In production: no source bind-mounts, use image as built.
-    # Only secrets and logs volumes are mounted, so code and configs/.env
+    # Only secrets, logs and data volumes are mounted, so code and configs/.env
     # changes need a rebuild (`make deploy`), not just a restart.
     # This list REPLACES the base one: repeat any volume the base backend needs.
     volumes: !override
-      - ./backend/configs/secrets/gcs_service_account_key.json:/run/secrets/gcs_key:ro
-      - ./backend/configs/secrets/client_secret.json:/app/configs/secrets/client_secret.json:ro
-      # Secondary Gmail account client secret. If secondary account is unused,
-      # create an empty file to avoid mount errors:
-      #   touch backend/configs/secrets/client_secret_2.json
-      - ./backend/configs/secrets/client_secret_2.json:/app/configs/secrets/client_secret_2.json:ro
+      # Google credential files, all optional: the folder may be empty. Mounted
+      # outside /app/configs so that an .env file in it is not read.
+      - ./backend/configs/secrets:/run/marty-secrets:ro
       - backend_logs:/app/logs
-      - marty_data:/app/data  # encryption key; losing it loses every stored secret
+      - marty_data:/app/data  # encryption key and stored files; losing it loses both
     environment:
       - APP_ENV=production
       - COOKIE_SAMESITE_NONE=${COOKIE_SAMESITE_NONE:-false}
@@ -40,19 +37,19 @@ services:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - VISION_AGENT_API_KEY=${VISION_AGENT_API_KEY}
-      - GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gcs_key
-      - GOOGLE_CLOUD_PROJECT_ID=${GOOGLE_CLOUD_PROJECT_ID}
-      - GOOGLE_CLOUD_BUCKET_NAME=${GOOGLE_CLOUD_BUCKET_NAME}
-      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
-      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET}
-      - GOOGLE_REFRESH_TOKEN=${GOOGLE_REFRESH_TOKEN}
-      - GOOGLE_PROJECT_ID=${GOOGLE_PROJECT_ID}
-      - GOOGLE_REDIRECT_URI=${GOOGLE_REDIRECT_URI}
-      - GOOGLE_CLIENT_SECRET_FILE=/app/configs/secrets/client_secret.json
-      - GOOGLE_CLIENT_ID_2=${GOOGLE_CLIENT_ID_2}
-      - GOOGLE_CLIENT_SECRET_2=${GOOGLE_CLIENT_SECRET_2}
-      - GOOGLE_REFRESH_TOKEN_2=${GOOGLE_REFRESH_TOKEN_2}
-      - GOOGLE_CLIENT_SECRET_FILE_2=/app/configs/secrets/client_secret_2.json
+      - GOOGLE_APPLICATION_CREDENTIALS=/run/marty-secrets/gcs_service_account_key.json
+      - GOOGLE_CLOUD_PROJECT_ID=${GOOGLE_CLOUD_PROJECT_ID:-}
+      - GOOGLE_CLOUD_BUCKET_NAME=${GOOGLE_CLOUD_BUCKET_NAME:-}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
+      - GOOGLE_REFRESH_TOKEN=${GOOGLE_REFRESH_TOKEN:-}
+      - GOOGLE_PROJECT_ID=${GOOGLE_PROJECT_ID:-}
+      - GOOGLE_REDIRECT_URI=${GOOGLE_REDIRECT_URI:-}
+      - GOOGLE_CLIENT_SECRET_FILE=/run/marty-secrets/client_secret.json
+      - GOOGLE_CLIENT_ID_2=${GOOGLE_CLIENT_ID_2:-}
+      - GOOGLE_CLIENT_SECRET_2=${GOOGLE_CLIENT_SECRET_2:-}
+      - GOOGLE_REFRESH_TOKEN_2=${GOOGLE_REFRESH_TOKEN_2:-}
+      - GOOGLE_CLIENT_SECRET_FILE_2=/run/marty-secrets/client_secret_2.json
       - SPLITWISE_API_KEY=${SPLITWISE_API_KEY}
       - SPLITWISE_CONSUMER_KEY=${SPLITWISE_CONSUMER_KEY}
       - SPLITWISE_CONSUMER_SECRET=${SPLITWISE_CONSUMER_SECRET}
@@ -67,6 +64,7 @@ services:
       # No "=": passed only when set, never as an empty string.
       - GMAIL_REDIRECT_URI
       - MARTY_SECRET_KEY
+      - STORAGE_BACKEND
 
   frontend:
     container_name: marty-frontend

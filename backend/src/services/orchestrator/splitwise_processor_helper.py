@@ -231,10 +231,10 @@ class SplitwiseProcessorHelper:
             )
 
             if upload_result.get("success"):
-                logger.info(f"Uploaded Splitwise data to cloud: {cloud_path}", extra=self.log_extra())
+                logger.info(f"Uploaded Splitwise data to storage: {cloud_path}", extra=self.log_extra())
                 self.emit(
                     "splitwise_sync_complete", "splitwise",
-                    f"Fetched {len(splitwise_transactions)} Splitwise transactions and uploaded CSV to GCS",
+                    f"Fetched {len(splitwise_transactions)} Splitwise transactions and uploaded CSV to storage",
                     level="success",
                     data={
                         "transaction_count": len(splitwise_transactions),
@@ -268,13 +268,13 @@ class SplitwiseProcessorHelper:
                 }
             else:
                 logger.error(
-                    f"Failed to upload Splitwise data to cloud: {upload_result.get('error')}",
+                    f"Failed to upload Splitwise data to storage: {upload_result.get('error')}",
                     exc_info=True,
                     extra=self.log_extra(),
                 )
                 self.emit(
                     "splitwise_sync_failed", "splitwise",
-                    f"Failed to upload Splitwise CSV to GCS: {upload_result.get('error')}",
+                    f"Failed to upload Splitwise CSV to storage: {upload_result.get('error')}",
                     level="error",
                     data={"error": upload_result.get("error")},
                 )

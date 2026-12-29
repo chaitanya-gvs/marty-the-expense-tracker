@@ -127,7 +127,7 @@ class DataStandardizerHelper:
             logger.info(f"Found {len(csv_files_only)} CSV files in cloud storage", extra=self.log_extra())
             self.emit(
                 "standardization_started", "standardization",
-                f"Standardizing {len(csv_files_only)} CSV file(s) from GCS ({', '.join(months)})",
+                f"Standardizing {len(csv_files_only)} CSV file(s) from storage ({', '.join(months)})",
                 data={"csv_count": len(csv_files_only), "months": months},
             )
 
@@ -214,7 +214,7 @@ class DataStandardizerHelper:
                         logger.error(f"Failed to download {cloud_file}: {download_result.get('error')}", exc_info=True, extra=self.log_extra())
                         self.emit(
                             "standardization_file_failed", "standardization",
-                            f"Failed to download {Path(cloud_file).name} from GCS",
+                            f"Failed to download {Path(cloud_file).name} from storage",
                             level="error",
                             data={"cloud_file": cloud_file, "error": download_result.get("error")},
                         )

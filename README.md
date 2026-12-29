@@ -7,7 +7,7 @@ A personal expense-tracking application that ingests transactions from bank stat
 ## Features
 
 - **Transactions:** List with filters, sorting, infinite scroll, inline edits, bulk updates, soft delete, splits (equal/custom), group expenses and transfers, refund/reversal linking, transfer and refund suggestions, category prediction, field-value autocomplete.
-- **Statement workflow:** Run a pipeline job that pulls statement PDFs from Gmail, unlocks them, extracts rows (LandingAI or a model you choose, [setup guide](docs/models-setup.md)), checks them against the statement's printed totals, writes to PostgreSQL, and uploads artifacts to Google Cloud Storage. Progress is streamed over **Server-Sent Events (SSE)**.
+- **Statement workflow:** Run a pipeline job that pulls statement PDFs from Gmail, unlocks them, extracts rows (LandingAI or a model you choose, [setup guide](docs/models-setup.md)), checks them against the statement's printed totals, writes to PostgreSQL, and keeps the artifacts on your server or in a Google Cloud Storage bucket ([storage](docs/storage-setup.md)). Progress is streamed over **Server-Sent Events (SSE)**.
 - **Settlements:** Compute who owes whom from shared transactions using `split_breakdown` JSON on each transaction (see [backend README](backend/README.md)).
 - **Participants & Splitwise:** Manage people in splits; optional Splitwise IDs on participants. Live Splitwise friend/expense proxy endpoints for the UI.
 - **Categories & tags:** Hierarchical categories and tags with CRUD and search; used across the transaction UI.
@@ -29,7 +29,7 @@ flowchart LR
   NextApp -->|"HTTP_JSON_SSE"| API
   API --> PG
   API --> Gmail[Gmail_API]
-  API --> GCS[Google_Cloud_Storage]
+  API --> Files[Local_disk_or_GCS]
   API --> OpenAI[OpenAI_LangChain]
   API --> Agentic[LandingAI_agentic-doc]
   API --> SW[Splitwise_API]
@@ -56,7 +56,7 @@ flowchart LR
 - **Python 3.11+** and **[Poetry](https://python-poetry.org/)** for the backend.
 - **Node.js 20+** recommended (matches `@types/node` in the frontend; Next.js 15 runs on modern Node).
 - **Optional (feature-dependent):**
-  - Google Cloud project + bucket + service account for GCS uploads.
+  - A Google Cloud bucket and service account, to keep statements there instead of on the server ([storage](docs/storage-setup.md)).
   - A Google OAuth client for email ingestion, connected in the app under **Settings → Gmail** ([setup guide](docs/gmail-setup.md)).
   - A key for statement extraction: `VISION_AGENT_API_KEY` (LandingAI), or a model provider or own endpoint set up under **Settings → Models** ([setup guide](docs/models-setup.md)).
   - `SPLITWISE_API_KEY` for Splitwise HTTP API routes and workflow sync.
@@ -128,7 +128,7 @@ Statements are extracted by LandingAI or a model you choose; [docs/models-setup.
 ### Statement processing (high level)
 
 1. **Trigger:** `POST /api/workflow/run` with mode and date options (see OpenAPI).
-2. **Pipeline:** Gmail → download PDF → unlock with per-account password → page filter → extraction → CSV → check against printed totals (a statement that does not add up is [held](docs/models-setup.md#held-statements)) → GCS upload → **TransactionStandardizer** → PostgreSQL; **StatementProcessingLog** tracks per-file status.
+2. **Pipeline:** Gmail → download PDF → unlock with per-account password → page filter → extraction → CSV → check against printed totals (a statement that does not add up is [held](docs/models-setup.md#held-statements)) → storage → **TransactionStandardizer** → PostgreSQL; **StatementProcessingLog** tracks per-file status.
 3. **Progress:** `GET /api/workflow/{job_id}/stream` (SSE) for live events; `GET /api/workflow/{job_id}/status` for polling.
 
 Implementation entry: [backend/src/services/orchestrator/statement_workflow.py](backend/src/services/orchestrator/statement_workflow.py).

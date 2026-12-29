@@ -140,8 +140,8 @@ From backend/src/services/email_ingestion/token_manager.py:
 From backend/configs/.env (non-secret config):
 - REDIS_URL=redis://localhost:6379/0 — Redis is NOT in the compose design; this var exists but is unused by any active code path (no redis client in pyproject.toml); leave in .env.example as commented-out optional
 - GOOGLE_CLIENT_SECRET_FILE=configs/secrets/client_secret.json — override in container to /app/configs/secrets/client_secret.json
-- GOOGLE_CLOUD_PROJECT_ID=expense-tracker-470706
-- GOOGLE_CLOUD_BUCKET_NAME=marty-the-expense-tracker
+- GOOGLE_CLOUD_PROJECT_ID=your-project-id
+- GOOGLE_CLOUD_BUCKET_NAME=your-bucket-name
 - ENABLE_SECONDARY_ACCOUNT=true
 
 DB name discrepancy:
@@ -702,8 +702,8 @@ VISION_AGENT_API_KEY=
 # ============================================================
 # Google Cloud Storage
 # ============================================================
-GOOGLE_CLOUD_PROJECT_ID=expense-tracker-470706
-GOOGLE_CLOUD_BUCKET_NAME=marty-the-expense-tracker
+GOOGLE_CLOUD_PROJECT_ID=your-project-id
+GOOGLE_CLOUD_BUCKET_NAME=your-bucket-name
 # GOOGLE_APPLICATION_CREDENTIALS is set to /run/secrets/gcs_key in compose
 # (the JSON key file is bind-mounted from backend/configs/secrets/)
 
@@ -713,7 +713,7 @@ GOOGLE_CLOUD_BUCKET_NAME=marty-the-expense-tracker
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 GOOGLE_REFRESH_TOKEN=
-GOOGLE_PROJECT_ID=expense-tracker-470706
+GOOGLE_PROJECT_ID=your-project-id
 GOOGLE_REDIRECT_URI=http://localhost:8000/api/mail/oauth/callback
 # client_secret.json is bind-mounted from backend/configs/secrets/
 # GOOGLE_CLIENT_SECRET_FILE is set to /app/configs/secrets/client_secret.json in compose
@@ -765,8 +765,8 @@ LOG_MAX_BYTES=10485760
 
 GOOGLE_REDIRECT_URI=http://localhost:8000/api/mail/oauth/callback
 GOOGLE_CLIENT_SECRET_FILE=configs/secrets/client_secret.json
-GOOGLE_CLOUD_PROJECT_ID=expense-tracker-470706
-GOOGLE_CLOUD_BUCKET_NAME=marty-the-expense-tracker
+GOOGLE_CLOUD_PROJECT_ID=your-project-id
+GOOGLE_CLOUD_BUCKET_NAME=your-bucket-name
 SPLITWISE_API_BASE_URL=https://secure.splitwise.com/api/v3.0
 ENABLE_SECONDARY_ACCOUNT=true
 
@@ -783,7 +783,7 @@ VISION_AGENT_API_KEY=
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 GOOGLE_REFRESH_TOKEN=
-GOOGLE_PROJECT_ID=expense-tracker-470706
+GOOGLE_PROJECT_ID=your-project-id
 GOOGLE_CLIENT_ID_2=
 GOOGLE_CLIENT_SECRET_2=
 GOOGLE_REFRESH_TOKEN_2=

@@ -12,7 +12,7 @@ def _patch_workflow_init():
     """Context managers to patch all heavy __init__ dependencies."""
     return [
         patch("src.services.orchestrator.statement_workflow.EmailClient"),
-        patch("src.services.orchestrator.statement_workflow.GoogleCloudStorageService"),
+        patch("src.services.orchestrator.statement_workflow.get_storage"),
         patch("src.services.orchestrator.statement_workflow.TransactionStandardizer"),
         patch("src.services.orchestrator.statement_workflow.PDFUnlocker"),
         patch("src.services.orchestrator.statement_workflow.BankPasswordManager"),
@@ -86,7 +86,7 @@ async def test_token_refresh_retries_failed_account_on_next_call():
     so they are retried on the next call to _refresh_all_tokens."""
     init_patches = [
         patch("src.services.orchestrator.statement_workflow.EmailClient"),
-        patch("src.services.orchestrator.statement_workflow.GoogleCloudStorageService"),
+        patch("src.services.orchestrator.statement_workflow.get_storage"),
         patch("src.services.orchestrator.statement_workflow.TransactionStandardizer"),
         patch("src.services.orchestrator.statement_workflow.PDFUnlocker"),
         patch("src.services.orchestrator.statement_workflow.BankPasswordManager"),

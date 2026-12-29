@@ -213,6 +213,10 @@ class GoogleCloudStorageService:
             logger.error(f"Failed to list files with prefix {prefix}", exc_info=True)
             return []
     
+    def list_names(self, prefix: str = "") -> List[str]:
+        """Every key starting with ``prefix``. Unlike ``list_files``, raises on errors."""
+        return sorted(b.name for b in self.client.list_blobs(self.bucket_name, prefix=prefix))
+
     def delete_file(self, cloud_path: str) -> Dict[str, any]:
         """
         Delete a file from Google Cloud Storage

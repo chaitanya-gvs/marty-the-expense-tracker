@@ -35,7 +35,7 @@ def matching_totals(monkeypatch):
 def _workflow():
     with patch.multiple(
         workflow_module,
-        EmailClient=MagicMock(), GoogleCloudStorageService=MagicMock(),
+        EmailClient=MagicMock(), get_storage=MagicMock(),
         TransactionStandardizer=MagicMock(), PDFUnlocker=MagicMock(), BankPasswordManager=MagicMock(),
         SplitwiseService=MagicMock(),
     ):

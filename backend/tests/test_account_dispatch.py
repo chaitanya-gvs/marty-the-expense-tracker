@@ -210,7 +210,7 @@ def make_workflow(tmp_path, monkeypatch, scratch_db):
     get_settings.cache_clear()
 
     with ExitStack() as patches:
-        for name in ("EmailClient", "GoogleCloudStorageService", "PDFUnlocker", "SplitwiseService"):
+        for name in ("EmailClient", "get_storage", "PDFUnlocker", "SplitwiseService"):
             patches.enter_context(patch(f"{_WORKFLOW}.{name}"))
 
         def build(emails, events):

@@ -4,7 +4,7 @@
 # Run from the repo root on the server.
 
 .PHONY: up down deploy restart logs logs-backend logs-frontend \
-        backup migrate shell-backend shell-db caddy-reload ps
+        backup backup-files migrate shell-backend shell-db caddy-reload ps
 
 # IMPORTANT: Both files are required.
 # docker-compose.prod.yml is a partial override — it cannot be used alone.
@@ -46,6 +46,18 @@ logs-caddy:
 # Trigger an immediate manual backup (runs the backup script in the pgbackups container)
 backup:
 	$(COMPOSE) exec pgbackups /backup.sh
+	$(MAKE) backup-files
+
+# Copy the statements and CSVs stored on this server to backups/ (not the
+# encryption key). Nothing to do for files kept in a bucket. If it fails, the
+# unfinished copy is left with a .part name.
+backup-files:
+	@$(COMPOSE) exec -T backend true
+	@if $(COMPOSE) exec -T backend test -d /app/data/files; then \
+	  umask 077; mkdir -p backups; f=backups/files-$$(date +%Y%m%d-%H%M%S).tar.gz; \
+	  $(COMPOSE) exec -T backend tar -C /app/data -czf - files > $$f.part \
+	    && mv $$f.part $$f && echo "Wrote $$f"; \
+	else echo "No files stored on this server to back up"; fi
 
 # Run Alembic migrations (useful after a schema change without full rebuild)
 migrate:

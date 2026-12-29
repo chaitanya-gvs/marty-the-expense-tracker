@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import pandas as pd
 
-from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
+from src.services.cloud_storage.factory import get_storage
 from src.services.database_manager.operations import AccountOperations
 from src.services.llm.settings_store import NoModelConfigured, resolve
 from src.services.statement_processor.document_extractor import get_document_extractor
@@ -54,7 +54,7 @@ def validate(month: str) -> bool:
     print(f"\nValidating extraction for {month}")
     print("=" * 60)
 
-    gcs = GoogleCloudStorageService()
+    gcs = get_storage()
     try:
         resolved, accounts = asyncio.run(_load())
     except NoModelConfigured as e:
