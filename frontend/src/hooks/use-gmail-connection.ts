@@ -32,6 +32,18 @@ export function useSaveGmailClient() {
   });
 }
 
+export function useSaveGmailAppPassword() {
+  const invalidate = useInvalidateGmailStatus();
+  return useMutation({
+    mutationFn: ({ slot, email, password }: { slot: GmailSlot; email: string; password: string }) =>
+      apiClient.saveGmailAppPassword(slot, email, password),
+    onSuccess: (_, { email }) => {
+      invalidate();
+      toast.success(`Connected ${email}`);
+    },
+  });
+}
+
 export function useConnectGmail() {
   return useMutation({
     mutationFn: (slot: GmailSlot) => apiClient.connectGmail(slot),
