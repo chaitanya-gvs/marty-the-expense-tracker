@@ -57,7 +57,7 @@ flowchart LR
 - **Node.js 20+** recommended (matches `@types/node` in the frontend; Next.js 15 runs on modern Node).
 - **Optional (feature-dependent):**
   - A Google Cloud bucket and service account, to keep statements there instead of on the server ([storage](docs/storage-setup.md)).
-  - A Google OAuth client for email ingestion, connected in the app under **Settings → Gmail** ([setup guide](docs/gmail-setup.md)).
+  - For email ingestion, a Gmail app password (or your own Google OAuth client), entered under **Settings → Gmail** ([setup guide](docs/gmail-setup.md)).
   - A key for statement extraction: `VISION_AGENT_API_KEY` (LandingAI), or a model provider or own endpoint set up under **Settings → Models** ([setup guide](docs/models-setup.md)).
   - `SPLITWISE_API_KEY` for Splitwise HTTP API routes and workflow sync.
 
@@ -117,7 +117,7 @@ Full tables: [backend/README.md](backend/README.md), [frontend/README.md](fronte
 
 ## Gmail and stored secrets
 
-Connect Gmail under **Settings → Gmail**; [docs/gmail-setup.md](docs/gmail-setup.md) covers the Google Cloud setup, the encryption key (back it up) and rolling back. `GOOGLE_*` credentials in `.env` keep working.
+Connect Gmail under **Settings → Gmail**; [docs/gmail-setup.md](docs/gmail-setup.md) covers app passwords and Google sign-in, the encryption key (back it up) and rolling back. `GOOGLE_*` credentials in `.env` keep working.
 
 ## Models
 

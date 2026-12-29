@@ -1,0 +1,45 @@
+"""The comparison of the two mail readers reports field names, never mail."""
+import importlib.util
+from pathlib import Path
+
+SCRIPT = Path(__file__).parent.parent / "scripts" / "compare_mail_readers.py"
+
+
+def _script():
+    spec = importlib.util.spec_from_file_location("compare_mail_readers", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_compare_reports_field_names_only():
+    differing_fields = _script().differing_fields
+    same = {"subject": "s", "body": "very private text"}
+
+    assert differing_fields(same, dict(same)) == []
+    assert differing_fields(same, {"subject": "s", "body": "other private text"}) == ["body"]
+    assert differing_fields({"parsed": None}, {"parsed": {"amount": 1}}) == ["parsed"]
+
+
+class Client:
+    def __init__(self, content, data=b"x"):
+        self.content, self.data = content, data
+
+    def get_email_content(self, message_id):
+        return self.content
+
+    def download_attachment(self, message_id, attachment_id):
+        return self.data
+
+
+def test_attachments_are_compared_by_their_bytes():
+    script = _script()
+    content = {
+        "subject": "s", "sender": "a", "date": "d", "body": "b",
+        "attachments": [{"filename": "f.pdf", "mime_type": "application/pdf", "size": 1, "attachment_id": "1"}],
+        "raw_message": {"differs": "always"},
+    }
+    api = script.comparable(Client(content), "m1", None)
+
+    assert script.differing_fields(api, script.comparable(Client(content), "m1", None)) == []
+    assert script.differing_fields(api, script.comparable(Client(content, b"y"), "m1", None)) == ["attachments"]
