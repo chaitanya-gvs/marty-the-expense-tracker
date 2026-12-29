@@ -1,6 +1,6 @@
 # Local storage and Gmail app passwords
 
-Status: draft for approval, 2026-12-29
+Status: approved, 2026-12-29
 
 ## Intent and why
 
@@ -38,7 +38,7 @@ Someone who self-hosts Marty should be able to set it up without creating a Goog
 - **Choosing the backend.** `STORAGE_BACKEND` is `auto` (default), `local` or `gcs`. `auto` means `gcs` when both the project ID and bucket name are set, and `local` when neither is. One without the other is an error at startup, as is `gcs` without both. Empty values count as unset. The backend in use is logged at startup.
 - **Same interface, same keys.** Both backends offer the operations callers use today. A file has the same key in either (`2026-11/unlocked_statements/…`), so stored paths and callers do not care which is in use. Listing matches a string prefix, not a folder.
 - **Where files live.** `DATA_DIR/files`, on the existing `marty_data` volume. A key that would resolve outside that folder is refused. A file is written under a temporary name and then renamed, so a half-written file is never read.
-- **Production compose.** It mounts three credential files that a new user does not have. They become one read-only mount of `backend/configs/secrets/`, which works when the folder is empty, and `GOOGLE_APPLICATION_CREDENTIALS` points into it. The backend must be able to read the files, as now.
+- **Production compose.** It mounts three credential files that a new user does not have. They become one read-only mount of `backend/configs/secrets/`, which works when the folder is empty. It is mounted outside the app's `configs/`, at `/run/marty-secrets`, so that an `.env` file in that folder does not start being read in production. The three credential paths point there. The backend must be able to read the files, as now.
 - **`.env.example`.** The project ID and bucket name are blanked. As filled in today they would send a new user to a bucket that is not theirs.
 - **Backups.** A `make` target archives `DATA_DIR/files` to the host, and `make backup` runs it with the database backup. The encryption key is not in the archive. The docs say the files are only on this server until copied elsewhere.
 - **Wording.** Text a user sees says "storage", not "GCS" or "cloud". Internal names stay.
