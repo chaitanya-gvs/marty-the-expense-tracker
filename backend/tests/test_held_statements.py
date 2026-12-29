@@ -36,7 +36,7 @@ def _http():
 @pytest.fixture
 async def api(setup, monkeypatch):  # noqa: F811
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: "tester")
-    monkeypatch.setattr(held, "GoogleCloudStorageService", lambda: setup.storage)
+    monkeypatch.setattr(held, "get_storage", lambda: setup.storage)
     monkeypatch.setattr(held, "_new_workflow", setup.workflow)
     setup.resolve = AsyncMock()
     monkeypatch.setattr(held, "resolve", setup.resolve)

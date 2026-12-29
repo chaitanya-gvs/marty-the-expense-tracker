@@ -836,7 +836,7 @@ function ConfigFormFields({
                   <div>
                     <p className="text-sm font-medium text-foreground">Override cache</p>
                     <p className="text-xs text-muted-foreground/60 mt-0.5">
-                      Bypass GCS resume checks and re-extract
+                      Bypass saved-file checks and re-extract
                     </p>
                   </div>
                   <Switch

@@ -24,7 +24,7 @@ from uuid import UUID
 
 import pandas as pd
 
-from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
+from src.services.cloud_storage.factory import get_storage
 from src.services.database_manager.operations import AccountOperations, StatementLogOperations
 from src.services.llm.settings_store import resolve
 from src.services.orchestrator.data_standardizer_helper import _extract_search_pattern_from_csv_filename
@@ -97,7 +97,7 @@ async def list_held(workflow_active: bool = False) -> list[dict[str, Any]]:
     if not logs:
         return []
     try:
-        storage = GoogleCloudStorageService()
+        storage = get_storage()
     except Exception:
         logger.error("Could not open cloud storage to read held statements", exc_info=True)
         storage = None

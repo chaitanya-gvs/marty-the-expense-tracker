@@ -174,34 +174,25 @@ def test_failed_listing_fails_the_run(capsys, folder):
 
 
 def test_cloud_listing_raises_instead_of_returning_nothing():
-    class Client:
-        def list_blobs(self, bucket, prefix):
-            raise PermissionError("denied")
-
     class Service:
-        client, bucket_name = Client(), "bucket"
+        def list_names(self, prefix):
+            raise PermissionError("denied")
 
     with pytest.raises(PermissionError):
         replay.CloudStorage(Service()).list_files("2026-01/extracted_data/")
 
 
 def test_cloud_storage_lists_and_downloads_through_the_service():
-    class Blob:
-        name = "2026-01/extracted_data/a.csv"
-
-    class Client:
-        def list_blobs(self, bucket, prefix):
-            assert (bucket, prefix) == ("bucket", "2026-01/extracted_data/")
-            return iter([Blob()])
-
     class Service:
-        client, bucket_name = Client(), "bucket"
+        def list_names(self, prefix):
+            assert prefix == "2026-01/extracted_data/"
+            return [prefix + "a.csv"]
 
         def download_file(self, cloud_path, local_file_path):
             return {"success": True, "got": cloud_path}
 
     storage = replay.CloudStorage(Service())
-    assert storage.list_files("2026-01/extracted_data/") == [{"name": Blob.name}]
+    assert storage.list_files("2026-01/extracted_data/") == [{"name": "2026-01/extracted_data/a.csv"}]
     assert storage.download_file("x", "y")["got"] == "x"
 
 

@@ -33,7 +33,7 @@ from src.services.accounts.resolver import (
 from src.services.database_manager.operations import AccountOperations, StatementLogOperations, TransactionOperations
 from src.services.email_ingestion.client import EmailClient
 from src.services.email_ingestion.token_manager import TokenManager
-from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
+from src.services.cloud_storage.factory import get_storage
 from src.services.llm.settings_store import NoModelConfigured, resolve
 from src.services.statement_processor.base_extractor import StatementExtractor
 from src.services.statement_processor.document_extractor import get_document_extractor
@@ -209,7 +209,7 @@ class StatementWorkflow:
         for account_id in self.account_ids:
             self.email_clients[account_id] = EmailClient(account_id=account_id)
         
-        self.cloud_storage = GoogleCloudStorageService()
+        self.cloud_storage = get_storage()
         # Built on first use: the provider and its key are read from the database.
         self.document_extractor: Optional[StatementExtractor] = None
         self.transaction_standardizer = TransactionStandardizer()
@@ -1005,7 +1005,7 @@ class StatementWorkflow:
             
             self._emit(
                 "gcs_upload_started", "gcs_upload",
-                f"Uploading unlocked PDF to GCS: {unlocked_filename}",
+                f"Uploading unlocked PDF to storage: {unlocked_filename}",
                 data={"filename": unlocked_filename, "cloud_path": cloud_path},
             )
             
@@ -1027,7 +1027,7 @@ class StatementWorkflow:
                 logger.info(f"☁Uploaded unlocked statement to cloud: {cloud_path}", extra=self._log_extra())
                 self._emit(
                     "gcs_uploaded", "gcs_upload",
-                    f"Uploaded unlocked PDF to GCS: {cloud_path}",
+                    f"Uploaded unlocked PDF to storage: {cloud_path}",
                     level="success",
                     data={"filename": unlocked_filename, "cloud_path": cloud_path},
                 )
@@ -1044,7 +1044,7 @@ class StatementWorkflow:
                 logger.error(f"Failed to upload unlocked statement to cloud: {upload_result.get('error')}", exc_info=True, extra=self._log_extra())
                 self._emit(
                     "gcs_upload_failed", "gcs_upload",
-                    f"Failed to upload {unlocked_filename} to GCS: {upload_result.get('error')}",
+                    f"Failed to upload {unlocked_filename} to storage: {upload_result.get('error')}",
                     level="error",
                     data={"filename": unlocked_filename, "error": upload_result.get("error")},
                 )
@@ -1060,7 +1060,7 @@ class StatementWorkflow:
             logger.error("Error uploading unlocked statement to cloud storage", exc_info=True, extra=self._log_extra())
             self._emit(
                 "gcs_upload_failed", "gcs_upload",
-                f"Unexpected error uploading {statement_data.get('normalized_filename', 'unknown')} to GCS: {e}",
+                f"Unexpected error uploading {statement_data.get('normalized_filename', 'unknown')} to storage: {e}",
                 level="error",
                 data={"error": str(e)},
             )

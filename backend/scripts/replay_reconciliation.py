@@ -59,22 +59,22 @@ class LocalStorage:
 
 
 class CloudStorage:
-    """The bucket. The service's own list_files returns [] on an error, which would hide statements."""
+    """The configured storage. Its own list_files returns [] on an error, which would hide statements."""
 
     def __init__(self, service):
         self.service = service
 
     def list_files(self, prefix: str = "") -> list[dict]:
-        return [{"name": b.name} for b in self.service.client.list_blobs(self.service.bucket_name, prefix=prefix)]
+        return [{"name": name} for name in self.service.list_names(prefix)]
 
     def download_file(self, cloud_path: str, local_file_path: str | Path) -> dict:
         return self.service.download_file(cloud_path, local_file_path)
 
 
 def _cloud_storage():
-    from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
+    from src.services.cloud_storage.factory import get_storage
 
-    return CloudStorage(GoogleCloudStorageService())
+    return CloudStorage(get_storage())
 
 
 def month_folders(months: int, today: date) -> list[str]:

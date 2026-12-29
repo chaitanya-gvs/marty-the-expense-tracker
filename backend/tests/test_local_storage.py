@@ -154,3 +154,24 @@ def test_local_backend_lives_under_the_data_directory(configure, monkeypatch, tm
 
     assert isinstance(service, LocalStorageService)
     assert service.root == tmp_path / "files"
+
+
+async def test_source_pdf_is_served_from_local_disk(configure, monkeypatch, tmp_path, scratch_db):
+    from src.apis.routes import transaction_read_routes as routes
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    configure()
+    source = tmp_path / "source.pdf"
+    source.write_bytes(b"%PDF-local")
+    key = "2026-11/unlocked_statements/axis_20261103.pdf"
+    assert factory.get_storage().upload_file(source, key)["success"]
+
+    async def get_transaction(_id):
+        return {"account": "Mine", "transaction_date": "2026-11-05",
+                "source_file": "axis_20261103.csv"}
+
+    monkeypatch.setattr(routes.TransactionOperations, "get_transaction_by_id", get_transaction)
+    response = await routes.get_transaction_source_pdf("t1")
+
+    with open(response.path, "rb") as served:
+        assert served.read() == b"%PDF-local"

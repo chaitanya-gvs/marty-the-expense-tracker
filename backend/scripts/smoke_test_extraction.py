@@ -81,7 +81,7 @@ try:
     from src.services.statement_processor.document_extractor import DocumentExtractor
     from src.services.statement_processor.pdf_page_filter import PDFPageFilter
     from src.services.orchestrator.transaction_standardizer import TransactionStandardizer
-    from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
+    from src.services.cloud_storage.factory import get_storage
     from src.services.statement_processor.schemas import BANK_STATEMENT_MODELS
     check("Imports OK", True)
 except Exception as e:
@@ -98,7 +98,7 @@ pdf_filename = Path(GCS_PDF_PATH).name
 pdf_path = tmp_dir / pdf_filename
 
 try:
-    gcs = GoogleCloudStorageService()
+    gcs = get_storage()
     result = gcs.download_file(GCS_PDF_PATH, str(pdf_path))
     check("GCS download succeeded", result.get("success") is True, result.get("error", ""))
 except Exception as e:

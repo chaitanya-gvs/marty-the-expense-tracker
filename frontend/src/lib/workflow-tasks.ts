@@ -152,7 +152,7 @@ const SUBTASK_LABELS: Record<string, string> = {
   unlock: "Unlock PDF",
   filter: "Filter pages",
   extract: "Extract transactions",
-  upload: "Upload to GCS",
+  upload: "Upload to storage",
   auth: "Authenticate Gmail",
   sync: "Fetch & upload",
   standardize: "Standardize transactions",

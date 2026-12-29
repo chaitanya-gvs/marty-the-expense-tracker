@@ -22,7 +22,7 @@ backend_path = Path(__file__).parent.parent
 sys.path.insert(0, str(backend_path))
 
 from src.services.statement_processor.schemas import BANK_STATEMENT_MODELS, PAGE_FILTER_CONFIGS
-from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
+from src.services.cloud_storage.factory import get_storage
 from src.services.statement_processor.pdf_page_filter import PDFPageFilter
 from src.utils.logger import get_logger
 
@@ -137,7 +137,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    gcs = GoogleCloudStorageService()
+    gcs = get_storage()
     page_filter = PDFPageFilter()
 
     # The bucket layout is: {YYYY-MM}/unlocked_statements/{filename}_unlocked.pdf

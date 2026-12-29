@@ -178,12 +178,12 @@ class StatementExtractorHelper:
                     if download_result.get("success"):
                         unlocked_path = str(temp_unlocked)
                         logger.info(
-                            f"Resuming extraction from existing GCS unlocked PDF: {unlocked_gcs_path}",
+                            f"Resuming extraction from the stored unlocked PDF: {unlocked_gcs_path}",
                             extra=self.log_extra(),
                         )
                         self.emit(
                             "pdf_resume_from_gcs", "pdf_unlock",
-                            f"Using existing unlocked PDF from GCS for {normalized_filename}",
+                            f"Using existing unlocked PDF from storage for {normalized_filename}",
                             level="info",
                             data={
                                 "filename": normalized_filename,
@@ -193,7 +193,7 @@ class StatementExtractorHelper:
                         )
                     else:
                         logger.warning(
-                            f"Failed to download unlocked PDF from GCS ({unlocked_gcs_path}), falling back to local unlock",
+                            f"Failed to download unlocked PDF from storage ({unlocked_gcs_path}), falling back to local unlock",
                             extra=self.log_extra(),
                         )
 

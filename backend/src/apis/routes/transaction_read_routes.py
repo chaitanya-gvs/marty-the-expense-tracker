@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from src.apis.schemas.common import ApiResponse
 from src.apis.schemas.transactions import TransferSuggestion
-from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
+from src.services.cloud_storage.factory import get_storage
 from src.services.database_manager.connection import get_session_factory
 from src.services.database_manager.operations import AccountOperations, CategoryOperations, SuggestionOperations, TagOperations, TransactionOperations
 from src.services.email_ingestion.client import EmailClient
@@ -1051,7 +1051,7 @@ async def get_transaction_source_pdf(transaction_id: str):
                 raise HTTPException(status_code=400, detail=f"Invalid transaction date format: {transaction_date}")
 
         # Initialize GCS service
-        gcs_service = GoogleCloudStorageService()
+        gcs_service = get_storage()
 
         # Primary: derive PDF path directly from source_file (e.g. cashback_sbi_20260502.csv → .pdf)
         gcs_path = None
@@ -1097,7 +1097,7 @@ async def get_transaction_source_pdf(transaction_id: str):
             logger.error("Failed to download PDF from GCS: %s", error_msg)
             raise HTTPException(
                 status_code=404,
-                detail=f"PDF not found in cloud storage: {gcs_path}. Error: {error_msg}",
+                detail=f"PDF not found in storage: {gcs_path}. Error: {error_msg}",
             )
 
         temp_path = Path(download_result["temp_path"])

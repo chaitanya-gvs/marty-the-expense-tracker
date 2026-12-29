@@ -11,7 +11,7 @@ def _workflow(connected, **kwargs):
     with patch.multiple(
         statement_workflow,
         EmailClient=lambda account_id: account_id,
-        GoogleCloudStorageService=lambda: None,
+        get_storage=lambda: None,
         SplitwiseService=lambda: None,
     ), patch.object(
         statement_workflow.credential_store, "is_connected", lambda slot: slot in connected

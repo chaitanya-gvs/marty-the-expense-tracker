@@ -166,7 +166,7 @@ async def _advanced_dates(outcomes):
     statements = [statement for statement, _ in outcomes]
     with patch.multiple(
         workflow_module,
-        EmailClient=MagicMock(), GoogleCloudStorageService=MagicMock(),
+        EmailClient=MagicMock(), get_storage=MagicMock(),
         TransactionStandardizer=MagicMock(), PDFUnlocker=MagicMock(), BankPasswordManager=MagicMock(),
         SplitwiseService=MagicMock(),
     ):
