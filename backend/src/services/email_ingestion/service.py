@@ -4,7 +4,7 @@ import re
 from datetime import datetime
 from typing import List, Dict, Any, Optional
 
-from src.services.email_ingestion.client import EmailClient
+from src.services.email_ingestion.factory import open_mail_client
 from src.services.email_ingestion.credential_store import credential_store
 from src.services.llm_parser.parser import LLMExpenseParser
 from src.utils.logger import get_logger
@@ -20,7 +20,7 @@ logger = get_logger(__name__)
 class EmailIngestionService:
     def __init__(self, account_id: str = "primary"):
         self.account_id = account_id
-        self.email_client = EmailClient(account_id=account_id)
+        self.email_client = open_mail_client(account_id)
         self.llm_parser = LLMExpenseParser()
 
     async def ingest_recent_transaction_emails(self, max_results: int = 25, days_back: int = 7) -> Dict[str, Any]:

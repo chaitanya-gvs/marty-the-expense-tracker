@@ -73,7 +73,7 @@ async def test_unreadable_mail_does_not_move_the_last_processed_time(error, adva
     client.get_email_content = MagicMock(side_effect=error)
     account = {"id": "1", "nickname": "Card", "alert_sender": "alerts@example.com", "parser_key": "x"}
 
-    with patch.object(alert_ingestion_service, "EmailClient", lambda account_id: client), \
+    with patch.object(alert_ingestion_service, "open_mail_client", lambda account_id: client), \
          patch.object(alert_ingestion_service.parser_registry, "get_parser", lambda key: MagicMock()), \
          patch.object(alert_ingestion_service.TransactionOperations,
                       "get_transactions_by_email_message_ids", AsyncMock(return_value=set())), \

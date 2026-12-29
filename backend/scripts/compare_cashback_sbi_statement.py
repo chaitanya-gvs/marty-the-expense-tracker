@@ -18,7 +18,7 @@ from src.utils.settings import get_settings  # noqa: E402 - must come after path
 get_settings()  # initialise settings / load .env files
 
 # noqa: E402 - all module imports must come after path and settings setup
-from src.services.email_ingestion.client import EmailClient  # noqa: E402
+from src.services.email_ingestion.factory import open_mail_client  # noqa: E402
 from src.services.email_ingestion.credential_store import credential_store  # noqa: E402
 from src.services.llm.settings_store import resolve  # noqa: E402
 from src.services.statement_processor.pdf_unlocker import PDFUnlocker  # noqa: E402
@@ -38,7 +38,7 @@ SEARCH_END = "2026/06/01"
 
 def download_statement() -> Path | None:
     """Search Gmail and download the latest Cashback SBI statement PDF."""
-    client = EmailClient(account_id="primary")
+    client = open_mail_client("primary")
     query = f"from:{SENDER} statement"
     print(f"\n[1] Searching Gmail: {query!r} ({SEARCH_START} → {SEARCH_END})")
 
@@ -46,7 +46,7 @@ def download_statement() -> Path | None:
     if not emails:
         # Try secondary account
         print("   Not found in primary — trying secondary account…")
-        client2 = EmailClient(account_id="secondary")
+        client2 = open_mail_client("secondary")
         emails = client2.search_emails_by_date_range(SEARCH_START, SEARCH_END, query)
         if not emails:
             print("   No statement emails found in either account.")

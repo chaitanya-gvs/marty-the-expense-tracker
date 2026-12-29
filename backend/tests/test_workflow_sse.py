@@ -11,7 +11,7 @@ from src.services.orchestrator.statement_workflow import StatementWorkflow
 def _patch_workflow_init():
     """Context managers to patch all heavy __init__ dependencies."""
     return [
-        patch("src.services.orchestrator.statement_workflow.EmailClient"),
+        patch("src.services.orchestrator.statement_workflow.open_mail_client"),
         patch("src.services.orchestrator.statement_workflow.get_storage"),
         patch("src.services.orchestrator.statement_workflow.TransactionStandardizer"),
         patch("src.services.orchestrator.statement_workflow.PDFUnlocker"),
@@ -78,7 +78,7 @@ async def test_token_refresh_retries_failed_account_on_next_call():
     """Accounts that fail to refresh must NOT be added to _refreshed_accounts,
     so they are retried on the next call to _refresh_all_tokens."""
     init_patches = [
-        patch("src.services.orchestrator.statement_workflow.EmailClient"),
+        patch("src.services.orchestrator.statement_workflow.open_mail_client"),
         patch("src.services.orchestrator.statement_workflow.get_storage"),
         patch("src.services.orchestrator.statement_workflow.TransactionStandardizer"),
         patch("src.services.orchestrator.statement_workflow.PDFUnlocker"),

@@ -17,7 +17,7 @@ from src.apis.schemas.transactions import TransferSuggestion
 from src.services.cloud_storage.factory import get_storage
 from src.services.database_manager.connection import get_session_factory
 from src.services.database_manager.operations import AccountOperations, CategoryOperations, SuggestionOperations, TagOperations, TransactionOperations
-from src.services.email_ingestion.client import EmailClient
+from src.services.email_ingestion.factory import open_mail_client
 from src.services.email_ingestion.credential_store import credential_store
 from src.utils.db_utils import handle_database_operation
 from src.utils.logger import get_logger
@@ -900,7 +900,7 @@ async def search_transaction_emails(
         # Search primary account
         try:
             logger.info("Searching primary Gmail account")
-            primary_client = EmailClient(account_id="primary")
+            primary_client = open_mail_client("primary")
             primary_emails = primary_client.search_emails_for_transaction(
                 transaction_date=str(transaction["transaction_date"]),
                 transaction_amount=float(transaction["amount"]),
@@ -924,7 +924,7 @@ async def search_transaction_emails(
         try:
             if credential_store.is_connected("secondary"):
                 logger.info("Searching secondary Gmail account")
-                secondary_client = EmailClient(account_id="secondary")
+                secondary_client = open_mail_client("secondary")
                 secondary_emails = secondary_client.search_emails_for_transaction(
                     transaction_date=str(transaction["transaction_date"]),
                     transaction_amount=float(transaction["amount"]),
@@ -978,7 +978,7 @@ async def get_email_details(transaction_id: str, message_id: str):
 
         # Try primary account first
         try:
-            primary_client = EmailClient(account_id="primary")
+            primary_client = open_mail_client("primary")
             email_content = primary_client.get_email_content(message_id)
             logger.info("Email message_id=%s found in primary account", message_id)
         except Exception as e:
@@ -988,7 +988,7 @@ async def get_email_details(transaction_id: str, message_id: str):
             # Try secondary account
             try:
                 if credential_store.is_connected("secondary"):
-                    secondary_client = EmailClient(account_id="secondary")
+                    secondary_client = open_mail_client("secondary")
                     email_content = secondary_client.get_email_content(message_id)
                     logger.info("Email message_id=%s found in secondary account", message_id)
             except Exception as e2:

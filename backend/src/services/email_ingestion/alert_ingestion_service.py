@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional
 
 from src.services.database_manager.operations.account_operations import AccountOperations
 from src.services.database_manager.operations.transaction_operations import TransactionOperations
-from src.services.email_ingestion.client import EmailClient
+from src.services.email_ingestion.factory import open_mail_client
 from src.services.email_ingestion.dedup_service import DeduplicationService
 from src.services.email_ingestion.errors import MailUnavailable
 from src.services.email_ingestion.parsers import parser_registry
@@ -134,7 +134,7 @@ class AlertIngestionService:
             watermark = lp if isinstance(lp, datetime) else None
 
         try:
-            email_client = EmailClient(account_id="primary")
+            email_client = open_mail_client("primary")
             days_back = 7 if not watermark else None
             messages = email_client.list_recent_alert_emails(
                 max_results=200,

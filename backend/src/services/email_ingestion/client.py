@@ -11,6 +11,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from src.services.email_ingestion.credential_store import credential_store
+from src.services.email_ingestion.errors import MailUnavailable
 from src.services.email_ingestion.token_manager import TokenManager
 from src.utils.logger import get_logger
 from src.utils.settings import get_settings
@@ -112,7 +113,7 @@ class EmailClient:
     def list_recent_transaction_emails(self, max_results: int = 25, days_back: int = 7) -> List[dict[str, Any]]:
         """List recent transaction-related emails using simple keyword search"""
         if not self.ensure_ready():
-            raise Exception("Failed to authenticate with Gmail")
+            raise MailUnavailable("Failed to authenticate with Gmail")
 
         # Build simple query for transaction-related emails
         date_filter = (datetime.now() - timedelta(days=days_back)).strftime("%Y/%m/%d")
@@ -143,7 +144,7 @@ class EmailClient:
                    passed here is used as-is — pass date_to + 1 day to include that day).
         """
         if not self.ensure_ready():
-            raise Exception("Failed to authenticate with Gmail")
+            raise MailUnavailable("Failed to authenticate with Gmail")
 
         sender_query = ""
         if alert_senders:
@@ -180,7 +181,7 @@ class EmailClient:
     def get_email_content(self, message_id: str) -> dict[str, Any]:
         """Get full email content including body and attachments"""
         if not self.ensure_ready():
-            raise Exception("Failed to authenticate with Gmail")
+            raise MailUnavailable("Failed to authenticate with Gmail")
 
         try:
             message = self._get_message(message_id)
@@ -954,7 +955,7 @@ class EmailClient:
     def download_attachment(self, message_id: str, attachment_id: str) -> bytes:
         """Download attachment content"""
         if not self.ensure_ready():
-            raise Exception("Failed to authenticate with Gmail")
+            raise MailUnavailable("Failed to authenticate with Gmail")
 
         try:
             return self._get_attachment(message_id, attachment_id)
@@ -970,7 +971,7 @@ class EmailClient:
         to include emails on the end_date itself.
         """
         if not self.ensure_ready():
-            raise Exception("Failed to authenticate with Gmail")
+            raise MailUnavailable("Failed to authenticate with Gmail")
 
         # Gmail's 'before:' is exclusive, so add 1 day to include the end_date
         from datetime import datetime, timedelta
@@ -1027,7 +1028,7 @@ class EmailClient:
             List of email metadata dictionaries
         """
         if not self.ensure_ready():
-            raise Exception("Failed to authenticate with Gmail")
+            raise MailUnavailable("Failed to authenticate with Gmail")
         
         try:
             # Parse transaction date
@@ -1175,7 +1176,7 @@ class EmailClient:
     def get_email_thread(self, thread_id: str) -> dict[str, Any]:
         """Get full email thread"""
         if not self.ensure_ready():
-            raise Exception("Failed to authenticate with Gmail")
+            raise MailUnavailable("Failed to authenticate with Gmail")
 
         try:
             return self._get_thread(thread_id)

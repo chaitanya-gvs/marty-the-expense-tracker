@@ -30,7 +30,7 @@ from src.services.accounts.resolver import (
     resolve_statement_account,
 )
 from src.services.database_manager.operations import AccountOperations, StatementLogOperations, TransactionOperations
-from src.services.email_ingestion.client import EmailClient
+from src.services.email_ingestion.factory import open_mail_client
 from src.services.cloud_storage.factory import get_storage
 from src.services.llm.settings_store import NoModelConfigured, resolve
 from src.services.statement_processor.base_extractor import StatementExtractor
@@ -205,7 +205,7 @@ class StatementWorkflow:
         # Initialize email clients for both accounts
         self.email_clients = {}
         for account_id in self.account_ids:
-            self.email_clients[account_id] = EmailClient(account_id=account_id)
+            self.email_clients[account_id] = open_mail_client(account_id)
         
         self.cloud_storage = get_storage()
         # Built on first use: the provider and its key are read from the database.
