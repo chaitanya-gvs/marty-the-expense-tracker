@@ -27,6 +27,7 @@ from src.apis.routes.model_routes import router as model_router
 from src.services.accounts import passwords
 from src.services.email_ingestion import credential_store
 from src.utils.auth_deps import get_current_user
+from src.services.cloud_storage.factory import storage_backend
 from src.utils.logger import get_logger, setup_logging
 from src.utils.settings import get_settings
 
@@ -44,6 +45,9 @@ async def lifespan(app: FastAPI):
     # Re-run after all imports complete so agentic_doc's basicConfig(force=True)
     # does not wipe our RotatingFileHandler.
     setup_logging()
+
+    # Fails startup on a half-configured bucket.
+    logger.info("Statement storage: %s", storage_backend())
 
     # Fails startup on a missing or wrong encryption key.
     await passwords.prepare_statement_passwords()
