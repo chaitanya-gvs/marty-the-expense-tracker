@@ -25,7 +25,14 @@ import pandas as pd
 
 from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
 from src.services.database_manager.operations import AccountOperations
-from src.services.statement_processor.document_extractor import DocumentExtractor
+from src.services.llm.settings_store import NoModelConfigured, resolve
+from src.services.statement_processor.document_extractor import get_document_extractor
+
+
+async def _load():
+    """The configured model and the accounts, on one event loop as they share a connection pool."""
+    return await resolve("statement_extraction"), await AccountOperations.get_all_accounts()
+
 
 def _previous_month(ref: datetime = None) -> str:
     ref = ref or datetime.now()
@@ -48,11 +55,12 @@ def validate(month: str) -> bool:
     print("=" * 60)
 
     gcs = GoogleCloudStorageService()
-    extractor = DocumentExtractor()
-
-    if not extractor.api_key:
-        print("ERROR: VISION_AGENT_API_KEY not set — cannot run extraction")
+    try:
+        resolved, accounts = asyncio.run(_load())
+    except NoModelConfigured as e:
+        print(f"ERROR: {e} — cannot run extraction")
         return False
+    extractor = get_document_extractor(resolved)
 
     from src.services.orchestrator.transaction_standardizer import TransactionStandardizer
     standardizer = TransactionStandardizer()
@@ -72,9 +80,7 @@ def validate(month: str) -> bool:
 
     print(f"Reference CSVs: {len(ref_csvs)}   Unlocked PDFs: {len(unlocked_pdfs)}\n")
 
-    parser_keys = {
-        a["slug"]: a["parser_key"] for a in asyncio.run(AccountOperations.get_all_accounts())
-    }
+    parser_keys = {a["slug"]: a["parser_key"] for a in accounts}
 
     regressions = []
 

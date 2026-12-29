@@ -10,6 +10,7 @@ This orchestrator coordinates the complete statement processing workflow:
 6. Standardize and store in database
 """
 
+import asyncio
 import calendar
 import os
 import re
@@ -33,7 +34,9 @@ from src.services.database_manager.operations import AccountOperations, Statemen
 from src.services.email_ingestion.client import EmailClient
 from src.services.email_ingestion.token_manager import TokenManager
 from src.services.cloud_storage.gcs_service import GoogleCloudStorageService
-from src.services.statement_processor.document_extractor import DocumentExtractor
+from src.services.llm.settings_store import NoModelConfigured, resolve
+from src.services.statement_processor.base_extractor import StatementExtractor
+from src.services.statement_processor.document_extractor import get_document_extractor
 from .transaction_standardizer import TransactionStandardizer
 from src.services.statement_processor.pdf_unlocker import PDFUnlocker
 from src.services.splitwise_processor.service import SplitwiseService
@@ -106,6 +109,7 @@ def _build_completion_data(workflow_results: dict) -> dict:
         # Statement pipeline
         "statements_downloaded": workflow_results.get("total_statements_downloaded", 0),
         "statements_processed": workflow_results.get("total_statements_processed", 0),
+        "statements_held": workflow_results.get("total_statements_held", 0),
         "splitwise_transactions": workflow_results.get("splitwise_transaction_count", 0),
         # Insertions breakdown
         "email_inserted": email_inserted,
@@ -142,8 +146,14 @@ def _build_completion_message(workflow_results: dict) -> str:
         parts.append(f"{workflow_results['dedup_confirmed']} dedup confirmed")
     if review_total:
         parts.append(f"{review_total} sent to review queue")
+    if workflow_results.get("total_statements_held", 0):
+        parts.append(f"{workflow_results['total_statements_held']} statement(s) held for review")
 
     return "Workflow complete — " + ", ".join(parts)
+
+
+class RowsCannotBeSaved(Exception):
+    """A statement has a row that cannot be inserted, so none of its rows were."""
 
 
 class StatementWorkflow:
@@ -200,7 +210,8 @@ class StatementWorkflow:
             self.email_clients[account_id] = EmailClient(account_id=account_id)
         
         self.cloud_storage = GoogleCloudStorageService()
-        self.document_extractor = DocumentExtractor()
+        # Built on first use: the provider and its key are read from the database.
+        self.document_extractor: Optional[StatementExtractor] = None
         self.transaction_standardizer = TransactionStandardizer()
         self.pdf_unlocker = PDFUnlocker()
         self.password_manager = BankPasswordManager()
@@ -208,6 +219,8 @@ class StatementWorkflow:
         # Accounts resolved for this run's statements, by id. Kept out of
         # statement_data so stored passwords never travel with it.
         self._statement_accounts: Dict[str, dict] = {}
+        # Held statements this run did not download again.
+        self._held_not_downloaded: Set[str] = set()
         
         # Create temp directory for processing
         self.temp_dir = Path(tempfile.mkdtemp(prefix="statement_processing_"))
@@ -221,8 +234,9 @@ class StatementWorkflow:
 
         # Initialize extraction/processing helper objects
         self._extractor_helper = StatementExtractorHelper(
-            document_extractor=self.document_extractor,
+            get_document_extractor=self._get_document_extractor,
             cloud_storage=self.cloud_storage,
+            transaction_standardizer=self.transaction_standardizer,
             unlock_pdf_async=self._unlock_pdf_async,
             check_unlocked_pdf_in_gcs=self._check_unlocked_pdf_in_gcs,
             check_statement_already_extracted=self.check_statement_already_extracted,
@@ -249,6 +263,11 @@ class StatementWorkflow:
             log_extra=self._log_extra,
         )
     
+    async def _get_document_extractor(self) -> StatementExtractor:
+        if self.document_extractor is None:
+            self.document_extractor = get_document_extractor(await resolve("statement_extraction"))
+        return self.document_extractor
+
     def _emit(
         self,
         event_type: str,
@@ -533,6 +552,8 @@ class StatementWorkflow:
         )
         
         all_downloaded_statements = []
+        # Finished or held already. They only take part in choosing one statement per month.
+        settled: List[Dict[str, Any]] = []
         
         # Search in all email accounts
         for account_id, email_client in self.email_clients.items():
@@ -595,6 +616,12 @@ class StatementWorkflow:
                                     account["slug"], email_date
                                 )
                                 log_key = normalized_filename.replace("_locked.pdf", "")
+                                known = {
+                                    "account_id": resolved_id,
+                                    "email_date": email_date,
+                                    "normalized_filename": normalized_filename,
+                                    "settled": True,
+                                }
                                 if await StatementLogOperations.check_already_extracted(log_key):
                                     logger.info(
                                         f"Skipping download of {original_filename} — already processed ({log_key})",
@@ -605,6 +632,23 @@ class StatementWorkflow:
                                         f"Skipped {original_filename} — already processed",
                                         data={"filename": original_filename, "log_key": log_key},
                                     )
+                                    settled.append(known)
+                                    continue
+
+                                # A held statement waits for the user. Without a stored PDF it is
+                                # downloaded once more, to have one to extract again from.
+                                log = await StatementLogOperations.get_log(log_key)
+                                if (
+                                    log and log["status"] == "held" and log["unlocked_cloud_path"]
+                                    and not getattr(self, "override", False)
+                                ):
+                                    self._emit(
+                                        "pdf_skipped_held", "pdf_download",
+                                        f"Skipped {original_filename} — held for review",
+                                        data={"filename": original_filename, "log_key": log_key},
+                                    )
+                                    settled.append(known)
+                                    self._held_not_downloaded.add(log_key)
                                     continue
 
                                 self._emit(
@@ -640,6 +684,7 @@ class StatementWorkflow:
                                     "account_nickname": account.get("nickname"),
                                     "parser_key": account["parser_key"],
                                     "email_date": email_date,
+                                    "statement_month": statement_month,
                                     "email_subject": subject,
                                     "original_filename": original_filename,
                                     "normalized_filename": normalized_filename,
@@ -689,7 +734,10 @@ class StatementWorkflow:
         logger.info(f"Total statements downloaded for {sender_email}: {len(all_downloaded_statements)}", extra=self._log_extra())
 
         # Deduplicate: keep only the latest statement per (account, statement_month)
-        deduplicated = self._deduplicate_statements_by_account_month(all_downloaded_statements)
+        deduplicated = [
+            s for s in self._deduplicate_statements_by_account_month(settled + all_downloaded_statements)
+            if not s.get("settled")
+        ]
 
         self._emit(
             "email_search_complete", "email_search",
@@ -853,25 +901,37 @@ class StatementWorkflow:
             logger.error("Error checking unlocked PDF in GCS", exc_info=True, extra=self._log_extra())
             return None
 
+    @staticmethod
+    def _last_day(month: str) -> date:
+        """The last day of a "YYYY-MM" month."""
+        year_num, month_num = int(month[:4]), int(month[5:])
+        return date(year_num, month_num, calendar.monthrange(year_num, month_num)[1])
+
     async def _advance_statement_dates(self, outcomes: List[Tuple[Dict[str, Any], bool]]) -> None:
         """Move each account's last_statement_date to its latest finished month.
 
         The retrieval window starts from this date, so it never moves to or past
-        a month whose statement is still unfinished.
+        a month whose statement is still unfinished, whether in this run or held
+        since an earlier one.
         """
         done: Dict[str, List[date]] = {}
         unfinished: Dict[str, List[date]] = {}
         for statement_data, finished in outcomes:
             try:
                 stmt_month = self._get_previous_month_folder(statement_data["email_date"])
-                year_num, month_num = int(stmt_month[:4]), int(stmt_month[5:])
-                last_day = date(year_num, month_num, calendar.monthrange(year_num, month_num)[1])
-                (done if finished else unfinished).setdefault(statement_data["account_id"], []).append(last_day)
+                (done if finished else unfinished).setdefault(statement_data["account_id"], []).append(
+                    self._last_day(stmt_month)
+                )
             except Exception as e:
                 logger.warning(f"Failed to date statement from {statement_data.get('sender_email')}: {e}", extra=self._log_extra())
 
         for account_id, days in done.items():
-            limit = min(unfinished.get(account_id, []), default=date.max)
+            try:
+                held = [self._last_day(m) for m in await StatementLogOperations.get_held_months(account_id)]
+            except Exception as e:
+                logger.warning(f"Failed to read held statements of {account_id}: {e}", extra=self._log_extra())
+                continue
+            limit = min(unfinished.get(account_id, []) + held, default=date.max)
             reached = max((d for d in days if d < limit), default=None)
             if reached is None:
                 continue
@@ -883,8 +943,12 @@ class StatementWorkflow:
                 logger.warning(f"Failed to update account dates for {account_id}: {e}", extra=self._log_extra())
 
     async def _upload_kept_csvs(self) -> None:
-        """Upload CSVs an earlier run extracted but could not store, so this run inserts them."""
-        for path in pending_csv.find():
+        """Upload CSVs an earlier run extracted but could not store, so this run inserts them.
+
+        Those of held statements only join the held ones.
+        """
+        await pending_csv.record_unrecorded()
+        for path in pending_csv.find() + pending_csv.find_held():
             if await pending_csv.upload(self.cloud_storage, path, job_id=self.job_id):
                 self._emit(
                     "gcs_uploaded", "gcs_upload",
@@ -893,10 +957,27 @@ class StatementWorkflow:
                 )
 
     async def _process_statement_extraction(self, statement_data: Dict[str, Any], override: bool = False) -> Optional[Dict[str, Any]]:
-        """Delegate to StatementExtractorHelper."""
-        return await self._extractor_helper.process(
-            statement_data, job_id=self.job_id, override=override
+        """
+        Delegate to StatementExtractorHelper.
+
+        If the job is cancelled, the statement under way is finished first. Its
+        extraction runs in a thread that cannot be stopped and is paid for, so
+        stopping before it is recorded would have the next job pay again.
+        """
+        task = asyncio.ensure_future(
+            self._extractor_helper.process(statement_data, job_id=self.job_id, override=override)
         )
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            while not task.done():
+                try:
+                    await asyncio.wait({task})
+                except asyncio.CancelledError:
+                    pass  # cancelled again
+            if not task.cancelled():
+                task.exception()  # marks it as seen
+            raise
     
     async def _upload_unlocked_statement_to_cloud(self, statement_data: Dict[str, Any], extraction_result: Dict[str, Any]) -> Optional[str]:
         """Upload only the unlocked statement to cloud storage"""
@@ -1076,6 +1157,7 @@ class StatementWorkflow:
         """
         self.job_id = job_id or datetime.now().isoformat()
         self.override = override
+        self._held_not_downloaded = set()
 
         if resume_from_standardization:
             logger.info("Resuming workflow from standardization step (skipping document extraction)", extra=self._log_extra())
@@ -1105,6 +1187,7 @@ class StatementWorkflow:
             "total_statements_downloaded": 0,
             "total_statements_uploaded": 0,
             "total_statements_processed": 0,
+            "total_statements_held": 0,
             "splitwise_processed": False,
             "splitwise_cloud_path": None,
             "splitwise_transaction_count": 0,
@@ -1219,7 +1302,10 @@ class StatementWorkflow:
                         _prev_year = _now.year if _now.month > 1 else _now.year - 1
                         expected_statement_month = f"{_prev_year}-{_prev_month:02d}"
 
+                        no_model: Optional[str] = None
                         for sender_email in statement_senders:
+                            if no_model:
+                                break
                             try:
                                 logger.info(f"Processing sender: {sender_email}", extra=self._log_extra())
 
@@ -1262,7 +1348,7 @@ class StatementWorkflow:
 
                                 # Process each statement
                                 outcomes: List[Tuple[Dict[str, Any], bool]] = []
-                                for statement_data in statements:
+                                for index, statement_data in enumerate(statements):
                                     try:
                                         # Extract data from statement
                                         extraction_result = await self._process_statement_extraction(statement_data, override=override)
@@ -1270,7 +1356,12 @@ class StatementWorkflow:
                                         outcomes.append((statement_data, bool(extraction_result) and any(
                                             extraction_result.get(k) for k in ("empty", "skipped", "csv_cloud_path")
                                         )))
-                                        if extraction_result:
+                                        if extraction_result and extraction_result.get("held"):
+                                            workflow_results["total_statements_held"] += 1
+                                            # Extracting it again starts from the stored PDF.
+                                            if await self._upload_unlocked_statement_to_cloud(statement_data, extraction_result):
+                                                workflow_results["total_statements_uploaded"] += 1
+                                        elif extraction_result:
                                             workflow_results["total_statements_processed"] += 1
 
                                             # Track if extraction was skipped
@@ -1302,6 +1393,16 @@ class StatementWorkflow:
                                         else:
                                             workflow_results["errors"].append(f"Failed to extract data from {statement_data['normalized_filename']}")
 
+                                    except NoModelConfigured as e:
+                                        # Nothing can be extracted this run. Alerts and Splitwise do not need a model.
+                                        outcomes.extend((s, False) for s in statements[index:])
+                                        no_model = f"Statements were not extracted: {e}. Set up a model in Settings."
+                                        logger.error(no_model, extra=self._log_extra())
+                                        workflow_results["errors"].append(no_model)
+                                        self._emit("model_not_configured", "extraction", no_model, level="error")
+                                        await StatementLogOperations.set_error(statement_data["log_key"], no_model)
+                                        break
+
                                     except Exception as e:
                                         outcomes.append((statement_data, False))
                                         error_msg = f"Error processing statement {statement_data.get('normalized_filename', 'unknown')}: {e}"
@@ -1314,6 +1415,8 @@ class StatementWorkflow:
                                 error_msg = f"Error processing sender {sender_email}: {e}"
                                 logger.error(error_msg, exc_info=True, extra=self._log_extra())
                                 workflow_results["errors"].append(error_msg)
+
+                workflow_results["total_statements_held"] += len(self._held_not_downloaded)
 
             # Step 5: Splitwise sync
             if include_splitwise:
@@ -1336,127 +1439,13 @@ class StatementWorkflow:
             if include_statement or include_splitwise:
                 logger.info("Step 6: Standardizing and combining all transaction data", extra=self._log_extra())
                 combined_data, valid_csv_keys = await self._standardize_and_combine_all_data()
+                workflow_results["total_statements_held"] += len(self._data_standardizer_helper.held)
                 if combined_data:
                     workflow_results["combined_transaction_count"] = len(combined_data)
                     workflow_results["all_standardized_data"] = combined_data
                     logger.info(f"Combined and standardized {len(combined_data)} total transactions", extra=self._log_extra())
 
-                    # Step 7: Deduplication pass — match statement transactions against email-ingested ones
-                    logger.info("Step 7: Running dedup pass for statement transactions", extra=self._log_extra())
-                    self._emit(
-                        "dedup_started", "dedup",
-                        f"Checking {len(combined_data)} transaction(s) for email-alert duplicates",
-                    )
-                    combined_data, dedup_stats = await self._run_dedup_pass(combined_data)
-                    workflow_results["dedup_confirmed"] = dedup_stats["confirmed"]
-                    workflow_results["dedup_review_queued"] = dedup_stats["review_queued"]
-                    workflow_results["dedup_insert_ready"] = dedup_stats["insert_ready"]
-                    workflow_results["dedup_errors"] = dedup_stats.get("dedup_errors", 0)
-                    if dedup_stats["confirmed"] > 0 or dedup_stats["review_queued"] > 0:
-                        self._emit(
-                            "dedup_complete", "dedup",
-                            (
-                                f"Dedup complete: {dedup_stats['confirmed']} confirmed via email alerts, "
-                                f"{dedup_stats['review_queued']} sent to review queue, "
-                                f"{dedup_stats['insert_ready']} ready for insert"
-                            ),
-                            level="success",
-                            data=dedup_stats,
-                        )
-                    else:
-                        self._emit(
-                            "dedup_complete", "dedup",
-                            "Dedup complete: no email-alert matches found, all transactions will be inserted normally",
-                            data=dedup_stats,
-                        )
-
-                    # Step 7.5: Email reconciliation — flag unconfirmed email txns
-                    logger.info("Step 7.5: Running email reconciliation pass", extra=self._log_extra())
-                    self._emit("email_reconciliation_started", "email_reconciliation",
-                               "Checking for unconfirmed email transactions in statement date ranges")
-                    recon_stats = await self._run_email_reconciliation_pass(combined_data)
-                    workflow_results["email_reconciliation_queued"] = recon_stats["email_reconciliation_queued"]
-                    if recon_stats["email_reconciliation_queued"] > 0:
-                        self._emit("email_reconciliation_complete", "email_reconciliation",
-                                   f"Email reconciliation: {recon_stats['email_reconciliation_queued']} unconfirmed email transaction(s) sent to review queue",
-                                   level="warning", data=recon_stats)
-                    else:
-                        self._emit("email_reconciliation_complete", "email_reconciliation",
-                                   "Email reconciliation complete: all email transactions confirmed by statement",
-                                   data=recon_stats)
-
-                    # Step 8: Store data in database
-                    logger.info("Step 8: Storing transactions in database", extra=self._log_extra())
-                    self._emit(
-                        "db_insert_started", "db_insert",
-                        f"Inserting {len(combined_data)} transaction(s) into the database",
-                        data={"transaction_count": len(combined_data)},
-                    )
-                    db_result = await TransactionOperations.bulk_insert_transactions(
-                        combined_data,
-                        check_duplicates=True,
-                        upsert_splitwise=True  # Update existing Splitwise transactions with latest data
-                    )
-
-                    if db_result.get("success"):
-                        workflow_results["database_inserted_count"] = db_result.get("inserted_count", 0)
-                        workflow_results["database_updated_count"] = db_result.get("updated_count", 0)
-                        workflow_results["database_skipped_count"] = db_result.get("skipped_count", 0)
-                        workflow_results["database_error_count"] = db_result.get("error_count", 0)
-                        logger.info(f"Database storage: {db_result.get('inserted_count', 0)} inserted, "
-                                   f"{db_result.get('updated_count', 0)} updated, "
-                                   f"{db_result.get('skipped_count', 0)} skipped, "
-                                   f"{db_result.get('error_count', 0)} errors")
-                        # Emit SSE for each validation-flagged row
-                        for skipped_row in db_result.get("validation_skipped_rows", []):
-                            self._emit(
-                                "validation_row_skipped", "db_insert",
-                                f"Skipped row (reason={skipped_row['reason']}): {skipped_row['source_file']}",
-                                level="warning",
-                                data=skipped_row,
-                            )
-                        # Accumulate skipped rows for the workflow_complete event
-                        workflow_results["validation_skipped_rows"].extend(
-                            db_result.get("validation_skipped_rows", [])
-                        )
-                        # Mark db_inserted only for CSV keys that had at least one valid row inserted
-                        for csv_key in valid_csv_keys:
-                            try:
-                                await StatementLogOperations.update_status(
-                                    csv_key, "db_inserted", job_id=self.job_id
-                                )
-                                logger.info(f"Marked {csv_key} as db_inserted", extra=self._log_extra())
-                            except Exception:
-                                logger.warning(
-                                    f"Failed to mark {csv_key} as db_inserted",
-                                    exc_info=True,
-                                    extra=self._log_extra(),
-                                )
-                        self._emit(
-                            "db_insert_complete", "db_insert",
-                            (
-                                f"DB insert complete: {db_result.get('inserted_count', 0)} inserted, "
-                                f"{db_result.get('updated_count', 0)} updated, "
-                                f"{db_result.get('skipped_count', 0)} skipped"
-                            ),
-                            level="success",
-                            data={
-                                "inserted": db_result.get("inserted_count", 0),
-                                "updated": db_result.get("updated_count", 0),
-                                "skipped": db_result.get("skipped_count", 0),
-                                "errors": db_result.get("error_count", 0),
-                                "splitwise_upsert_updates": db_result.get("splitwise_upsert_updates") or [],
-                            },
-                        )
-                    else:
-                        workflow_results["database_errors"] = db_result.get("errors", [])
-                        logger.error(f"Database storage failed: {db_result.get('errors', [])}", exc_info=True, extra=self._log_extra())
-                        self._emit(
-                            "db_insert_complete", "db_insert",
-                            f"DB insert failed: {db_result.get('errors', [])}",
-                            level="error",
-                            data={"errors": db_result.get("errors", [])},
-                        )
+                    await self._save_transactions(combined_data, valid_csv_keys, workflow_results)
                 else:
                     logger.warning("No combined transaction data generated", extra=self._log_extra())
             
@@ -1501,6 +1490,146 @@ class StatementWorkflow:
             except Exception as e:
                 logger.warning(f"Failed to cleanup temp directory: {e}", extra=self._log_extra())
     
+    async def _save_transactions(
+        self, combined_data: List[Dict[str, Any]], valid_csv_keys: Set[str], workflow_results: Dict[str, Any]
+    ) -> bool:
+        """
+        Match standardized rows against email alerts, then insert the rest.
+
+        Adds the counts to ``workflow_results``. Returns True, and marks the
+        statements in ``valid_csv_keys`` db_inserted, only if no row failed.
+        """
+        # Step 7: Deduplication pass — match statement transactions against email-ingested ones
+        logger.info("Step 7: Running dedup pass for statement transactions", extra=self._log_extra())
+        self._emit(
+            "dedup_started", "dedup",
+            f"Checking {len(combined_data)} transaction(s) for email-alert duplicates",
+        )
+        combined_data, dedup_stats = await self._run_dedup_pass(combined_data)
+        workflow_results["dedup_confirmed"] = dedup_stats["confirmed"]
+        workflow_results["dedup_review_queued"] = dedup_stats["review_queued"]
+        workflow_results["dedup_insert_ready"] = dedup_stats["insert_ready"]
+        workflow_results["dedup_errors"] = dedup_stats.get("dedup_errors", 0)
+        if dedup_stats["confirmed"] > 0 or dedup_stats["review_queued"] > 0:
+            self._emit(
+                "dedup_complete", "dedup",
+                (
+                    f"Dedup complete: {dedup_stats['confirmed']} confirmed via email alerts, "
+                    f"{dedup_stats['review_queued']} sent to review queue, "
+                    f"{dedup_stats['insert_ready']} ready for insert"
+                ),
+                level="success",
+                data=dedup_stats,
+            )
+        else:
+            self._emit(
+                "dedup_complete", "dedup",
+                "Dedup complete: no email-alert matches found, all transactions will be inserted normally",
+                data=dedup_stats,
+            )
+
+        # Step 7.5: Email reconciliation — flag unconfirmed email txns
+        logger.info("Step 7.5: Running email reconciliation pass", extra=self._log_extra())
+        self._emit("email_reconciliation_started", "email_reconciliation",
+                   "Checking for unconfirmed email transactions in statement date ranges")
+        recon_stats = await self._run_email_reconciliation_pass(combined_data)
+        workflow_results["email_reconciliation_queued"] = recon_stats["email_reconciliation_queued"]
+        if recon_stats["email_reconciliation_queued"] > 0:
+            self._emit("email_reconciliation_complete", "email_reconciliation",
+                       f"Email reconciliation: {recon_stats['email_reconciliation_queued']} unconfirmed email transaction(s) sent to review queue",
+                       level="warning", data=recon_stats)
+        else:
+            self._emit("email_reconciliation_complete", "email_reconciliation",
+                       "Email reconciliation complete: all email transactions confirmed by statement",
+                       data=recon_stats)
+
+        # Step 8: Store data in database
+        logger.info("Step 8: Storing transactions in database", extra=self._log_extra())
+        self._emit(
+            "db_insert_started", "db_insert",
+            f"Inserting {len(combined_data)} transaction(s) into the database",
+            data={"transaction_count": len(combined_data)},
+        )
+        db_result = await TransactionOperations.bulk_insert_transactions(
+            combined_data,
+            check_duplicates=True,
+            upsert_splitwise=True  # Update existing Splitwise transactions with latest data
+        )
+
+        if db_result.get("success"):
+            workflow_results["database_inserted_count"] = db_result.get("inserted_count", 0)
+            workflow_results["database_updated_count"] = db_result.get("updated_count", 0)
+            workflow_results["database_skipped_count"] = db_result.get("skipped_count", 0)
+            workflow_results["database_error_count"] = db_result.get("error_count", 0)
+            logger.info(f"Database storage: {db_result.get('inserted_count', 0)} inserted, "
+                       f"{db_result.get('updated_count', 0)} updated, "
+                       f"{db_result.get('skipped_count', 0)} skipped, "
+                       f"{db_result.get('error_count', 0)} errors")
+            # Emit SSE for each validation-flagged row
+            for skipped_row in db_result.get("validation_skipped_rows", []):
+                self._emit(
+                    "validation_row_skipped", "db_insert",
+                    f"Skipped row (reason={skipped_row['reason']}): {skipped_row['source_file']}",
+                    level="warning",
+                    data=skipped_row,
+                )
+            # Accumulate skipped rows for the workflow_complete event
+            workflow_results["validation_skipped_rows"].extend(
+                db_result.get("validation_skipped_rows", [])
+            )
+            # Mark db_inserted only for CSV keys that had at least one valid row, and only if
+            # every row went in. The insert does not say which statement a failed row is from.
+            error_count = db_result.get("error_count", 0)
+            if error_count:
+                message = (
+                    f"{error_count} transaction(s) could not be saved; "
+                    "their statements stay unfinished and the next run tries again"
+                )
+                logger.error(message, extra=self._log_extra())
+                workflow_results["database_errors"] = db_result.get("errors", [])
+                workflow_results["errors"].append(message)
+            else:
+                for csv_key in valid_csv_keys:
+                    try:
+                        await StatementLogOperations.update_status(
+                            csv_key, "db_inserted", job_id=self.job_id
+                        )
+                        logger.info(f"Marked {csv_key} as db_inserted", extra=self._log_extra())
+                    except Exception:
+                        logger.warning(
+                            f"Failed to mark {csv_key} as db_inserted",
+                            exc_info=True,
+                            extra=self._log_extra(),
+                        )
+            self._emit(
+                "db_insert_complete", "db_insert",
+                (
+                    f"DB insert complete: {db_result.get('inserted_count', 0)} inserted, "
+                    f"{db_result.get('updated_count', 0)} updated, "
+                    f"{db_result.get('skipped_count', 0)} skipped"
+                    + (f", {error_count} failed" if error_count else "")
+                ),
+                level="warning" if error_count else "success",
+                data={
+                    "inserted": db_result.get("inserted_count", 0),
+                    "updated": db_result.get("updated_count", 0),
+                    "skipped": db_result.get("skipped_count", 0),
+                    "errors": db_result.get("error_count", 0),
+                    "splitwise_upsert_updates": db_result.get("splitwise_upsert_updates") or [],
+                },
+            )
+            return not error_count
+        else:
+            workflow_results["database_errors"] = db_result.get("errors", [])
+            logger.error(f"Database storage failed: {db_result.get('errors', [])}", exc_info=True, extra=self._log_extra())
+            self._emit(
+                "db_insert_complete", "db_insert",
+                f"DB insert failed: {db_result.get('errors', [])}",
+                level="error",
+                data={"errors": db_result.get("errors", [])},
+            )
+            return False
+
     async def _run_dedup_pass(
         self, combined_data: List[Dict[str, Any]]
     ) -> tuple[List[Dict[str, Any]], Dict[str, int]]:
@@ -1592,7 +1721,8 @@ class StatementWorkflow:
                         direction=tx.get("transaction_type", "debit"),
                         transaction_type=tx.get("transaction_type", ""),
                         reference_number=tx.get("reference_number"),
-                        raw_data=tx,
+                        # Confirmed one at a time later, which is not a comparison by count.
+                        raw_data={k: v for k, v in tx.items() if k != "_count_copies"},
                         ambiguous_candidate_ids=result.candidate_ids,
                     )
                 except Exception:
@@ -1743,6 +1873,22 @@ class StatementWorkflow:
         )
         return {"email_reconciliation_queued": total_count}
 
+    async def save_stored_csv(self, csv_cloud_path: str) -> bool:
+        """
+        Save one statement's stored CSV the way a full run does, and mark it db_inserted.
+
+        All of its rows or none: a part would be saved again by a later
+        extraction that reads them differently. Raises RowsCannotBeSaved if a row
+        can never be inserted, before anything is matched or queued for review.
+        Returns False if saving failed otherwise.
+        """
+        rows, keys = await self._data_standardizer_helper.process(job_id=self.job_id, only=csv_cloud_path)
+        if not keys:
+            return False
+        if not TransactionOperations.can_insert_all([row for row in rows if not row.get("_skip_reason")]):
+            raise RowsCannotBeSaved
+        return await self._save_transactions(rows, keys, {"errors": [], "validation_skipped_rows": []})
+
     async def _standardize_and_combine_all_data(self) -> Tuple[List[Dict[str, Any]], Set[str]]:
         """Delegate to DataStandardizerHelper."""
         return await self._data_standardizer_helper.process(
@@ -1751,12 +1897,20 @@ class StatementWorkflow:
         )
     
     async def _remove_duplicate_transactions(self, transactions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Remove duplicate transactions using composite key"""
+        """
+        Remove duplicate transactions using composite key.
+
+        Rows marked ``_count_copies`` are all kept: they come from the one checked
+        file of their statement, and are compared with stored rows by count.
+        """
         try:
             seen_transactions = set()
             unique_transactions = []
             
             for transaction in transactions:
+                if transaction.get("_count_copies"):
+                    unique_transactions.append(transaction)
+                    continue
                 # Create composite key
                 composite_key = (
                     transaction.get('transaction_date', ''),

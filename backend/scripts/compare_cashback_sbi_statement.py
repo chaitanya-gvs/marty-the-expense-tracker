@@ -20,8 +20,9 @@ get_settings()  # initialise settings / load .env files
 # noqa: E402 - all module imports must come after path and settings setup
 from src.services.email_ingestion.client import EmailClient  # noqa: E402
 from src.services.email_ingestion.credential_store import credential_store  # noqa: E402
+from src.services.llm.settings_store import resolve  # noqa: E402
 from src.services.statement_processor.pdf_unlocker import PDFUnlocker  # noqa: E402
-from src.services.statement_processor.document_extractor import DocumentExtractor  # noqa: E402
+from src.services.statement_processor.document_extractor import get_document_extractor  # noqa: E402
 from src.utils.password_manager import get_password_manager  # noqa: E402
 from src.utils.logger import get_logger  # noqa: E402
 
@@ -97,10 +98,10 @@ def unlock_pdf(locked_path: Path, password: str) -> Path | None:
     return fallback_path
 
 
-def extract_transactions(pdf_path: Path) -> list[dict]:
-    """Run DocumentExtractor on the unlocked PDF, return list of row dicts."""
+async def extract_transactions(pdf_path: Path) -> list[dict]:
+    """Run the configured extractor on the unlocked PDF, return list of row dicts."""
     print("\n[3] Extracting transactions from PDF…")
-    extractor = DocumentExtractor()
+    extractor = get_document_extractor(await resolve("statement_extraction"))
     result = extractor.extract_from_pdf(str(pdf_path), "cashback_sbi", SLUG, save_results=False)
     if not result.get("success"):
         print(f"   Extraction failed: {result.get('error')}")
@@ -152,7 +153,7 @@ def _pdf_row_fields(r: dict) -> tuple[str, str, str]:
 def compare(pdf_rows: list[dict], db_rows: list[dict]):
     """Print a side-by-side comparison."""
     print("\n" + "=" * 70)
-    print("PDF TRANSACTIONS (raw — as extracted by LandingAI)")
+    print("PDF TRANSACTIONS (raw — as extracted)")
     print("=" * 70)
     if not pdf_rows:
         print("  (none extracted)")
@@ -200,7 +201,7 @@ async def main():
     if not unlocked_pdf:
         sys.exit(1)
 
-    pdf_rows = extract_transactions(unlocked_pdf)
+    pdf_rows = await extract_transactions(unlocked_pdf)
     db_rows = await get_db_transactions()
     compare(pdf_rows, db_rows)
 

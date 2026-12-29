@@ -7,6 +7,7 @@ from .app_setting import AppSetting
 from .budget import Budget, BudgetOverride
 from .category import Category
 from .gmail_connection import GmailConnection
+from .llm_connection import LlmConnection
 from .participant import Participant
 from .review_queue import ReviewQueue
 from .statement_processing_log import StatementProcessingLog
@@ -21,6 +22,7 @@ __all__ = [
     "BudgetOverride",
     "Category",
     "GmailConnection",
+    "LlmConnection",
     "Participant",
     "ReviewQueue",
     "StatementProcessingLog",

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+from collections import Counter
 from datetime import date, time, datetime
 from decimal import Decimal
 from typing import List, Optional, Dict, Any, Tuple
@@ -847,6 +848,18 @@ class TransactionOperations:
                 raise
 
     @staticmethod
+    def can_insert_all(transactions: List[Dict[str, Any]]) -> bool:
+        """Whether every row could be prepared for insert. ``bulk_insert_transactions`` drops those that
+        cannot be and inserts the rest."""
+        for transaction in transactions:
+            try:
+                TransactionOperations._prepare_transaction_for_insert(transaction)
+            except Exception:
+                logger.error("A transaction cannot be inserted", exc_info=True)
+                return False
+        return True
+
+    @staticmethod
     async def bulk_insert_transactions(
         transactions: List[Dict[str, Any]],
         check_duplicates: bool = True,
@@ -1123,7 +1136,13 @@ class TransactionOperations:
         session: AsyncSession,
         transactions: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
-        """Filter out duplicate transactions based on composite key or Splitwise ID"""
+        """
+        Filter out duplicate transactions based on composite key or Splitwise ID.
+
+        Rows marked ``_count_copies`` are compared by count: a statement can list two
+        identical purchases, so as many are kept as the batch has beyond those
+        stored. Deleted ones count as stored, or they would come back.
+        """
         try:
             # Get existing transactions for the date range
             if not transactions:
@@ -1203,13 +1222,13 @@ class TransactionOperations:
 
             # Query existing non-Splitwise transactions in the date range
             existing_keys = set()
+            stored_counts: Counter = Counter()
             if non_splitwise_transactions:
                 existing_query = text("""
-                    SELECT transaction_date, amount, account, description, source_file, raw_data
+                    SELECT transaction_date, amount, account, description, source_file, raw_data, is_deleted
                     FROM transactions
                     WHERE transaction_date BETWEEN :min_date AND :max_date
                           AND LOWER(account) != 'splitwise'
-                      AND is_deleted = false
                 """)
 
                 result = await session.execute(existing_query, {
@@ -1227,7 +1246,9 @@ class TransactionOperations:
                         row.source_file,
                         row.raw_data
                     )
-                    existing_keys.add(key)
+                    if not row.is_deleted:
+                        existing_keys.add(key)
+                    stored_counts[key] += 1
 
             # Filter out duplicates
             unique_transactions = []
@@ -1279,7 +1300,13 @@ class TransactionOperations:
                     transaction.get('raw_data', {})
                 )
 
-                if key not in existing_keys:
+                if transaction.get("_count_copies"):
+                    if stored_counts[key] > 0:
+                        stored_counts[key] -= 1
+                    else:
+                        unique_transactions.append(transaction)
+                        existing_keys.add(key)
+                elif key not in existing_keys:
                     unique_transactions.append(transaction)
                     existing_keys.add(key)  # Prevent duplicates within the batch
 

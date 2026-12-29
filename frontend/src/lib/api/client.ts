@@ -1,4 +1,4 @@
-import { ApiResponse, Transaction, Budget, BudgetOverride, BudgetSummary, BudgetsSummaryResponse, Category, Tag, TransactionFilters, TransactionSort, PaginationParams, TransferSuggestion, RefundSuggestion, SplitBreakdown, EmailMetadata, EmailDetails, EmailSearchFilters, ExpenseAnalytics, ExpenseAnalyticsFilters, SplitwiseFriend, SplitwiseFriendExpense, SettlementSummary, SettlementDetail, ReviewQueueResponse, EmailIngestionRunResponse, ManagedAccount, AccountCreate, AccountUpdate, ParserKey, GmailSlot, GmailStatus } from "@/lib/types";
+import { ApiResponse, Transaction, Budget, BudgetOverride, BudgetSummary, BudgetsSummaryResponse, Category, Tag, TransactionFilters, TransactionSort, PaginationParams, TransferSuggestion, RefundSuggestion, SplitBreakdown, EmailMetadata, EmailDetails, EmailSearchFilters, ExpenseAnalytics, ExpenseAnalyticsFilters, SplitwiseFriend, SplitwiseFriendExpense, SettlementSummary, SettlementDetail, ReviewQueueResponse, EmailIngestionRunResponse, ManagedAccount, AccountCreate, AccountUpdate, ParserKey, GmailSlot, GmailStatus, ConnectionProvider, ModelChoice, ModelConnectionInput, ModelSettings, ModelTask, ModelTestResult, HeldStatement } from "@/lib/types";
 import type {
   WorkflowRunRequest,
   WorkflowRunResponse,
@@ -119,6 +119,69 @@ class ApiClient {
 
   async disconnectGmail(slot: GmailSlot): Promise<void> {
     await this.rawRequest(`/gmail/connections/${slot}`, { method: "DELETE" });
+  }
+
+  // Models
+  async getModelSettings(): Promise<ModelSettings> {
+    return this.rawRequest("/models");
+  }
+
+  async saveModelConnection(provider: ConnectionProvider, input: ModelConnectionInput): Promise<void> {
+    await this.rawRequest(`/models/connections/${provider}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteModelConnection(provider: ConnectionProvider): Promise<void> {
+    await this.rawRequest(`/models/connections/${provider}`, { method: "DELETE" });
+  }
+
+  /** Makes paid calls to the provider. */
+  async testModelConnection(provider: ConnectionProvider, model?: string): Promise<ModelTestResult> {
+    return this.rawRequest(`/models/connections/${provider}/test`, {
+      method: "POST",
+      body: JSON.stringify({ model }),
+    });
+  }
+
+  async setDefaultModel(choice: ModelChoice | null): Promise<void> {
+    await this.rawRequest("/models/default", {
+      method: "PUT",
+      body: JSON.stringify(choice ?? { provider: null }),
+    });
+  }
+
+  async setTaskModel(task: ModelTask, choice: ModelChoice | null): Promise<void> {
+    await this.rawRequest(`/models/tasks/${task}`, {
+      method: "PUT",
+      body: JSON.stringify(choice ?? { provider: null }),
+    });
+  }
+
+  async getModelSuggestions(provider: ConnectionProvider): Promise<{ models: string[] }> {
+    return this.rawRequest(`/models/suggestions/${provider}`);
+  }
+
+  // Held statements
+  async getHeldStatements(): Promise<HeldStatement[]> {
+    return this.rawRequest("/statements/held");
+  }
+
+  /** `updatedAt` is the version the user looked at; the server refuses any other. */
+  async acceptHeldStatement(id: string, updatedAt: string): Promise<void> {
+    await this.rawRequest(`/statements/held/${id}/accept`, {
+      method: "POST",
+      body: JSON.stringify({ updated_at: updatedAt }),
+    });
+  }
+
+  /** Starts a paid extraction and returns at once. Null uses the model in Settings. */
+  async reextractHeldStatement(id: string, choice: ModelChoice | null): Promise<void> {
+    await this.rawRequest(`/statements/held/${id}/reextract`, {
+      method: "POST",
+      body: JSON.stringify(choice ?? {}),
+    });
   }
 
   // Accounts

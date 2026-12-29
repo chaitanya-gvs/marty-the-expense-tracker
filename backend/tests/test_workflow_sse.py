@@ -13,7 +13,6 @@ def _patch_workflow_init():
     return [
         patch("src.services.orchestrator.statement_workflow.EmailClient"),
         patch("src.services.orchestrator.statement_workflow.GoogleCloudStorageService"),
-        patch("src.services.orchestrator.statement_workflow.DocumentExtractor"),
         patch("src.services.orchestrator.statement_workflow.TransactionStandardizer"),
         patch("src.services.orchestrator.statement_workflow.PDFUnlocker"),
         patch("src.services.orchestrator.statement_workflow.BankPasswordManager"),
@@ -88,7 +87,6 @@ async def test_token_refresh_retries_failed_account_on_next_call():
     init_patches = [
         patch("src.services.orchestrator.statement_workflow.EmailClient"),
         patch("src.services.orchestrator.statement_workflow.GoogleCloudStorageService"),
-        patch("src.services.orchestrator.statement_workflow.DocumentExtractor"),
         patch("src.services.orchestrator.statement_workflow.TransactionStandardizer"),
         patch("src.services.orchestrator.statement_workflow.PDFUnlocker"),
         patch("src.services.orchestrator.statement_workflow.BankPasswordManager"),

@@ -7,6 +7,7 @@ from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import fitz
+import pandas as pd
 import pytest
 
 from src.services.database_manager.operations import StatementLogOperations
@@ -88,9 +89,12 @@ def test_header_only_table_parses_to_nothing_without_a_traceback(caplog):
 
 
 def _helper(tmp_path, extractor, unlocked_path):
+    """A helper whose standardizer always returns one debit of 100."""
+    rows = pd.DataFrame([{"amount": 100.0, "transaction_type": "debit", "_skip_reason": None}])
     return StatementExtractorHelper(
-        document_extractor=extractor,
+        get_document_extractor=AsyncMock(return_value=extractor),
         cloud_storage=MagicMock(),
+        transaction_standardizer=MagicMock(process_with_dynamic_method=AsyncMock(return_value=rows)),
         unlock_pdf_async=AsyncMock(return_value={"success": True, "unlocked_path": str(unlocked_path)}),
         check_unlocked_pdf_in_gcs=AsyncMock(return_value=None),
         check_statement_already_extracted=AsyncMock(return_value=False),
@@ -162,7 +166,7 @@ async def _advanced_dates(outcomes):
     statements = [statement for statement, _ in outcomes]
     with patch.multiple(
         workflow_module,
-        EmailClient=MagicMock(), GoogleCloudStorageService=MagicMock(), DocumentExtractor=MagicMock(),
+        EmailClient=MagicMock(), GoogleCloudStorageService=MagicMock(),
         TransactionStandardizer=MagicMock(), PDFUnlocker=MagicMock(), BankPasswordManager=MagicMock(),
         SplitwiseService=MagicMock(),
     ):
@@ -177,7 +181,8 @@ async def _advanced_dates(outcomes):
     workflow._standardize_and_combine_all_data = AsyncMock(return_value=([], set()))
 
     ops = workflow_module.AccountOperations
-    with patch.object(ops, "get_all_statement_senders", AsyncMock(return_value=["statements@bank.example"])), \
+    with patch.object(StatementLogOperations, "get_held_months", AsyncMock(return_value=[])), \
+         patch.object(ops, "get_all_statement_senders", AsyncMock(return_value=["statements@bank.example"])), \
          patch.object(ops, "update_last_statement_date", AsyncMock()) as update_date, \
          patch.object(ops, "update_last_processed_at", AsyncMock()):
         await workflow.run_complete_workflow(

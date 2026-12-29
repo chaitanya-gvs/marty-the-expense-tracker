@@ -197,6 +197,14 @@ def test_sbi_savings_unknown_direction_is_flagged_not_dropped(std):
     assert row["source_file"] == "sbi_savings_20260912.csv"
 
 
+@pytest.mark.parametrize("amount", ["nan", "inf"])
+def test_amount_that_is_not_a_number_is_flagged(std, amount):
+    """Cells are turned into text first, so an empty one arrives as "nan"."""
+    df = pd.DataFrame([{"DATE": "01/01/2030", "TRANSACTION DETAILS": "SHOP", "AMOUNT (Rs.)": amount}])
+    result = std.process_axis_atlas(df, "axis_atlas_20300101.csv")
+    assert result.iloc[0]["_skip_reason"] == "zero_amount"
+
+
 # ------------------------------------------------------------------ #
 # bulk_insert_transactions: pre-filter validation                     #
 # ------------------------------------------------------------------ #

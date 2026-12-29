@@ -14,6 +14,7 @@ from typing import Union
 import fitz  # PyMuPDF
 
 from src.utils.logger import get_logger
+from src.utils.pdf_lock import uses_pdf
 
 logger = get_logger(__name__)
 
@@ -29,6 +30,7 @@ _EMPTY_SUMMARY_PATTERNS = {
 }
 
 
+@uses_pdf
 def is_empty_statement(pdf_path: Union[str, Path], parser_key: str) -> bool:
     """True only if the unlocked PDF's own summary shows there were no transactions."""
     pattern = _EMPTY_SUMMARY_PATTERNS.get(parser_key)

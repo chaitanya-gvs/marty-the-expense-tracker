@@ -944,8 +944,9 @@ interface CompletionData {
   statement_inserted?: number;
   splitwise_transactions?: number;
   review_queue_total?: number;
+  statements_held?: number;
   dedup_confirmed?: number;
-  errors?: number;
+  errors?: string[];
 }
 
 function CompletionSummary({ data, status }: { data: CompletionData; status: WorkflowJobStatus }) {
@@ -959,8 +960,14 @@ function CompletionSummary({ data, status }: { data: CompletionData; status: Wor
       value: data.review_queue_total ?? 0,
       highlight: (data.review_queue_total ?? 0) > 0,
     },
+    {
+      label: "Statements held",
+      value: data.statements_held ?? 0,
+      highlight: (data.statements_held ?? 0) > 0,
+    },
   ];
-  const hasErrors = (data.errors ?? 0) > 0;
+  const errorCount = data.errors?.length ?? 0;
+  const hasErrors = errorCount > 0;
   const visibleItems = items.filter(({ value }) => value > 0);
   const hasAnyData = visibleItems.length > 0 || hasErrors;
 
@@ -1016,7 +1023,7 @@ function CompletionSummary({ data, status }: { data: CompletionData; status: Wor
             <div className="flex items-baseline justify-between gap-2 col-span-2">
               <span className="text-xs text-muted-foreground/70">Errors</span>
               <span className="text-sm font-semibold tabular-nums text-[#F44D4D]">
-                {data.errors ?? 0}
+                {errorCount}
               </span>
             </div>
           )}

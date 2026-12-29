@@ -3,13 +3,16 @@ A CSV that never reached cloud storage is uploaded again, not treated as done.
 Run from backend/ with: poetry run pytest tests/test_csv_upload_retry.py -v
 (needs the scratch Postgres, see conftest.scratch_db)
 """
+from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from src.services.database_manager.operations import StatementLogOperations
+from src.services.orchestrator import statement_extractor_helper as helper_module
 from src.services.orchestrator import statement_workflow as workflow_module
 from src.services.statement_processor import pending_csv
+from src.services.statement_processor.totals import Totals
 from tests.test_empty_statement import _block, _helper, _log_row, _pdf, _statement, _status
 
 CLOUD_PATH = "2026-11/extracted_data/axis_bank_savings_20261114.csv"
@@ -23,10 +26,16 @@ def pending_dir(tmp_path, monkeypatch):
     return tmp_path / "pending_csv"
 
 
+@pytest.fixture(autouse=True)
+def matching_totals(monkeypatch):
+    totals = Totals("savings", Decimal("1000.00"), Decimal("900.00"), Decimal("100.00"), Decimal("0.00"))
+    monkeypatch.setattr(helper_module, "read_totals", lambda *_: totals)
+
+
 def _workflow():
     with patch.multiple(
         workflow_module,
-        EmailClient=MagicMock(), GoogleCloudStorageService=MagicMock(), DocumentExtractor=MagicMock(),
+        EmailClient=MagicMock(), GoogleCloudStorageService=MagicMock(),
         TransactionStandardizer=MagicMock(), PDFUnlocker=MagicMock(), BankPasswordManager=MagicMock(),
         SplitwiseService=MagicMock(),
     ):
@@ -34,7 +43,7 @@ def _workflow():
 
 
 def _extractor(tmp_path):
-    """Extraction that writes its CSV locally but fails to upload it."""
+    """Extraction that writes its CSV locally."""
     csv_file = tmp_path / "axis_bank_savings_20261114.csv"
     csv_file.write_text("Date,Amount\n01/11/2026,100.00\n")
     extractor = MagicMock()
@@ -53,6 +62,7 @@ async def _fail_upload(tmp_path):
     extractor = _extractor(tmp_path)
     pdf = _pdf(tmp_path / "s.pdf", _block(closing="900.00", withdrawals="100.00", rows=["01/11/2026"]))
     helper = _helper(tmp_path, extractor, pdf)
+    helper.cloud_storage.upload_file.return_value = NOT_UPLOADED
 
     result = await helper.process(statement)
     # The workflow standardizes the local CSV next, which also writes to the log.
