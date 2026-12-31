@@ -423,3 +423,64 @@ async def test_unknown_account_is_404(client):
     missing = "00000000-0000-0000-0000-000000000000"
     assert (await client.patch(f"/api/accounts/{missing}", json={"bank_name": "X"})).status_code == 404
     assert (await client.delete(f"/api/accounts/{missing}")).status_code == 404
+
+
+# --- Cash accounts: no bank, no statements, no password ---------------------------------
+
+async def test_cash_account_needs_only_a_nickname(client):
+    response = await client.post(
+        "/api/accounts", json={"nickname": "Cash", "account_type": "cash"},
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert (body["nickname"], body["account_type"], body["slug"]) == ("Cash", "cash", "cash")
+    assert body["has_password"] is False
+    assert body["statement_sender"] == ""
+    assert body["parser_key"] is None
+    rows = await _sql(
+        "SELECT statement_sender, statement_password, account_number FROM accounts WHERE id = :id",
+        id=body["id"],
+    )
+    assert rows == [("", "", "cash")]
+
+
+async def test_cash_account_keeps_bank_name_and_number_when_given(client):
+    body = await _create(
+        client, "Wallet", account_type="cash", bank_name="Wallet", account_number="w1",
+        statement_sender="", statement_password="",
+    )
+    assert (body["bank_name"], body["account_number"], body["has_password"]) == ("Wallet", "w1", False)
+
+
+@pytest.mark.parametrize("field", ["statement_sender", "statement_password"])
+async def test_other_account_types_still_require_statement_details(client, field):
+    payload = _payload("Savings One", account_type="savings")
+    del payload[field]
+    assert (await client.post("/api/accounts", json=payload)).status_code == 422
+
+
+async def test_cash_account_is_never_picked_up_by_statement_processing(client):
+    from src.services.database_manager.operations import AccountOperations
+
+    await _create(client, "Axis Atlas Credit Card", parser_key="axis_atlas")
+    created = await client.post("/api/accounts", json={"nickname": "Cash", "account_type": "cash"})
+    assert created.status_code == 201, created.text
+
+    assert await AccountOperations.get_all_statement_senders() == ["axisatlascreditcard@bank.in"]
+    assert (await AccountOperations.get_statement_account_date_stats())["account_count"] == 1
+    assert await AccountOperations.get_account_by_statement_sender("") is None
+    assert [a["nickname"] for a in await AccountOperations.get_bank_accounts()] == []
+    assert [a["nickname"] for a in await AccountOperations.get_credit_cards()] == ["Axis Atlas Credit Card"]
+
+
+async def test_cash_nickname_is_unique_like_any_other(client):
+    first = await client.post("/api/accounts", json={"nickname": "Cash", "account_type": "cash"})
+    assert first.status_code == 201
+    again = await client.post("/api/accounts", json={"nickname": "cash", "account_type": "cash"})
+    assert again.status_code == 409
+
+
+async def test_two_cash_accounts_do_not_clash_on_the_empty_sender(client):
+    for name in ("Cash", "Wallet"):
+        response = await client.post("/api/accounts", json={"nickname": name, "account_type": "cash"})
+        assert response.status_code == 201, response.text

@@ -464,7 +464,7 @@ export interface EmailIngestionRunResponse {
   }>;
 }
 
-export type AccountType = "credit_card" | "savings" | "current";
+export type AccountType = "credit_card" | "savings" | "current" | "cash";
 
 /** Mirrors the backend's AccountOut. The statement password is never returned. */
 export interface ManagedAccount {
