@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useSplitTransaction } from "@/hooks/use-transactions";
 import { useCategories } from "@/hooks/use-categories";
 import { Transaction } from "@/lib/types";
-import { apiClient } from "@/lib/api/client";
+import { apiClient, errorText } from "@/lib/api/client";
 import { toast } from "sonner";
 import { Plus, Trash2, Split, Check } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/format-utils";
@@ -109,17 +109,7 @@ export function SplitTransactionModal({
   const splitTransaction = useSplitTransaction();
   const { data: categories = [] } = useCategories();
 
-  // For shared transactions, split against the user's share, not the full amount
-  const isShared = transaction.is_shared;
-  const splitShareAmount = transaction.split_share_amount;
-  const originalAmount =
-    isShared && splitShareAmount !== undefined
-      ? Math.abs(splitShareAmount)
-      : Math.abs(transaction.amount);
-  const totalAmount =
-    isShared && splitShareAmount !== undefined && splitShareAmount !== transaction.amount
-      ? Math.abs(transaction.amount)
-      : null;
+  const originalAmount = Math.abs(transaction.amount);
 
   const totalParts = parts.reduce((sum, p) => sum + (p.amount || 0), 0);
   const remaining = originalAmount - totalParts;
@@ -220,8 +210,8 @@ export function SplitTransactionModal({
       });
       toast.success(`Transaction split into ${parts.length} parts`);
       onClose();
-    } catch {
-      toast.error("Failed to split transaction");
+    } catch (error) {
+      toast.error(errorText(error, "Failed to split transaction"));
     }
   };
 
@@ -248,16 +238,11 @@ export function SplitTransactionModal({
           <div className="flex items-start justify-between mb-3">
             <div>
               <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-1">
-                {isShared ? "Your Share" : "Splitting"}
+                Splitting
               </p>
               <p className="text-xl font-bold font-mono tabular-nums text-foreground">
                 {formatCurrency(originalAmount)}
               </p>
-              {isShared && totalAmount && (
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Total: {formatCurrency(totalAmount)}
-                </p>
-              )}
             </div>
 
             <div className="text-right">

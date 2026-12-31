@@ -1,11 +1,24 @@
 """Shared pytest fixtures."""
 import pytest
+from sqlalchemy import create_mock_engine
 
 from src.utils.settings import get_settings
 
 
 SCRATCH_DB_PORT = 55432
 SCRATCH_DB_NAME = "marty_test"
+
+
+def _reset_script(metadata) -> str:
+    """Drop everything and recreate every table, as one script: one round trip."""
+    statements = ["DROP SCHEMA public CASCADE", "CREATE SCHEMA public"]
+
+    def collect(ddl, *args, **kwargs):
+        statements.append(str(ddl.compile(dialect=mock.dialect)))
+
+    mock = create_mock_engine("postgresql+asyncpg://", collect)
+    metadata.create_all(mock, checkfirst=False)
+    return ";\n".join(statements)
 
 
 @pytest.fixture
@@ -26,10 +39,13 @@ async def scratch_db():
     from src.services.database_manager import models  # noqa: F401  (registers every table)
     from src.services.database_manager.connection import Base, close_engine, get_engine
 
+    script = _reset_script(Base.metadata)
+
     async def reset_schema():
-        async with get_engine().begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
-            await conn.run_sync(Base.metadata.create_all)
+        async with get_engine().connect() as conn:
+            raw = await conn.get_raw_connection()
+            # asyncpg runs a multi-statement script in one implicit transaction
+            await raw.driver_connection.execute(script)
 
     # An engine cached by an earlier test may point elsewhere or belong to a closed loop.
     await close_engine()

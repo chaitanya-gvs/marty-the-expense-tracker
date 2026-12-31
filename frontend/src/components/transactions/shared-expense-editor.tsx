@@ -13,6 +13,7 @@ import { Transaction, SplitBreakdown, SplitEntry } from "@/lib/types";
 import { formatCurrency, formatDate } from "@/lib/format-utils";
 import { useParticipants } from "@/hooks/use-participants";
 import { cn } from "@/lib/utils";
+import { shareReviewMessage } from "@/lib/transaction-rules";
 
 interface SplitEditorProps {
   transaction: Transaction;
@@ -115,7 +116,8 @@ export function SharedExpenseEditor({ transaction, isOpen, isLoading = false, on
     if (transaction.split_breakdown) {
       setMode(transaction.split_breakdown.mode);
       setIncludeMe(transaction.split_breakdown.include_me);
-      setEntries(transaction.split_breakdown.entries);
+      // Copies: typing an amount edits the entry, and must not edit the listed row
+      setEntries(transaction.split_breakdown.entries.map(entry => ({ ...entry })));
       setPaidBy(transaction.split_breakdown.paid_by || "me");
       const participantNames = transaction.split_breakdown.entries
         .filter(e => e.participant !== "me")
@@ -228,6 +230,7 @@ export function SharedExpenseEditor({ transaction, isOpen, isLoading = false, on
   };
 
   const totalAmount = transaction.net_amount ?? transaction.amount;
+  const shareReview = shareReviewMessage(transaction);
   const balanced = isBalanced();
   const remaining = getRemainingAmount();
 
@@ -241,6 +244,12 @@ export function SharedExpenseEditor({ transaction, isOpen, isLoading = false, on
       />
 
       <Modal.Body className="space-y-5">
+
+        {shareReview && (
+          <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-500">
+            {shareReview}
+          </p>
+        )}
 
         {/* ── Transaction Summary ── */}
         <div className="rounded-xl bg-muted/40 border border-border/60 p-4 flex items-center justify-between gap-4">

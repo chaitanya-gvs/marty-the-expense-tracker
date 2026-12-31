@@ -69,7 +69,6 @@ export function AddTransactionModal({ isOpen, onClose }: AddTransactionModalProp
         split_share_amount: 0,
         split_breakdown: undefined,
         paid_by: undefined,
-        transaction_group_id: undefined,
         related_mails: [],
         source_file: undefined,
         raw_data: undefined,

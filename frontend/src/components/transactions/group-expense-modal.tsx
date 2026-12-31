@@ -6,7 +6,7 @@ import { FieldRow, ResultItem } from "@/components/ui/modal/primitives";
 import { Button } from "@/components/ui/button";
 import { formatCurrency, formatDate } from "@/lib/format-utils";
 import { Transaction } from "@/lib/types";
-import { apiClient } from "@/lib/api/client";
+import { apiClient, errorText } from "@/lib/api/client";
 import { toast } from "sonner";
 import { Loader2, Layers, TrendingUp, TrendingDown } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -84,8 +84,8 @@ export function GroupExpenseModal({
       toast.success(`Successfully grouped ${selectedTransactions.length} transactions`);
       onGroupSuccess();
       onClose();
-    } catch {
-      toast.error("Failed to group transactions. Please try again.");
+    } catch (error) {
+      toast.error(errorText(error, "Failed to group transactions. Please try again."));
     } finally {
       setIsLoading(false);
     }

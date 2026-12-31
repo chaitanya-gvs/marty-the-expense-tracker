@@ -143,31 +143,9 @@ async def get_transactions(
                 participants_list.append(paid_by)
             return participants_list
 
-        # Identify split parent transactions to exclude
-        # A split parent is: has transaction_group_id, is_split=False, and has split children (is_split=True) in the same group
-        split_group_ids_with_children = set()
-        for txn in transactions:
-            if txn.get('transaction_group_id') and (txn.get('is_split') is True):
-                split_group_ids_with_children.add(txn.get('transaction_group_id'))
-
-        # Helper function to check if a transaction is a split parent
-        def is_split_parent(txn: Dict[str, Any]) -> bool:
-            """Check if transaction is a split parent (has transaction_group_id, is_split=False, and group has split children)."""
-            if not txn.get('transaction_group_id'):
-                return False
-            if txn.get('is_split') is True:
-                return False  # This is a split child, not a parent
-            # Check if this group has split children
-            return txn.get('transaction_group_id') in split_group_ids_with_children
-
         # Apply filters (if any filters were present, we filter all transactions; otherwise we already have the page)
         filtered_transactions = []
         for transaction in transactions:
-            # Exclude split parent transactions (only show the split parts, not the original parent)
-            # This matches the frontend behavior and prevents showing duplicate/confusing entries
-            if is_split_parent(transaction):
-                continue
-
             # Apply excluded accounts filter first
             if exclude_account_values and transaction.get('account') in exclude_account_values:
                 continue
@@ -220,7 +198,7 @@ async def get_transactions(
                     continue
                 elif transaction_type == "refunds" and not transaction.get('is_partial_refund'):
                     continue
-                elif transaction_type == "transfers" and not transaction.get('transaction_group_id'):
+                elif transaction_type == "transfers" and not transaction.get('group_id'):
                     continue
 
             # Apply direct is_shared filter (e.g., to hide shared expenses)
@@ -309,12 +287,12 @@ async def get_transactions(
         # Compute aggregate totals over the FULL filtered set (not just the current page)
         full_set = filtered_transactions if has_filters else all_transactions_for_count
         total_debits = sum(
-            float(t.get('split_share_amount') or t.get('amount', 0))
+            float(t['split_share_amount'] if t.get('split_share_amount') is not None else t.get('amount', 0))
             for t in full_set
             if t.get('direction') == 'debit'
         )
         total_credits = sum(
-            float(t.get('split_share_amount') or t.get('amount', 0))
+            float(t['split_share_amount'] if t.get('split_share_amount') is not None else t.get('amount', 0))
             for t in full_set
             if t.get('direction') == 'credit'
         )
@@ -775,7 +753,7 @@ async def get_transaction(transaction_id: str):
 
 @router.get("/{transaction_id}/related", response_model=ApiResponse)
 async def get_related_transactions(transaction_id: str):
-    """Get all related transactions for a transaction (group members)."""
+    """Get all related transactions for a transaction: its group and its split."""
     logger.info("Fetching related transactions for id=%s", transaction_id)
     try:
         # Get the transaction first
@@ -789,17 +767,22 @@ async def get_related_transactions(transaction_id: str):
         related_data: Dict[str, Any] = {
             "transaction": _convert_db_transaction_to_response(transaction),
             "group": [],
+            "split": [],
         }
 
-        # Get group members if this transaction is in a group
-        if transaction.get('transaction_group_id'):
-            group_members = await handle_database_operation(
-                TransactionOperations.get_transfer_group_transactions,
-                str(transaction.get('transaction_group_id')),
+        if transaction.get('group_id'):
+            members = await handle_database_operation(
+                TransactionOperations.get_group_members,
+                str(transaction.get('group_id')),
             )
-            if group_members:
-                # Tags are already included in get_transfer_group_transactions
-                related_data["group"] = [_convert_db_transaction_to_response(t) for t in group_members]
+            related_data["group"] = [_convert_db_transaction_to_response(t) for t in members]
+
+        if transaction.get('split_id'):
+            members = await handle_database_operation(
+                TransactionOperations.get_split_members,
+                str(transaction.get('split_id')),
+            )
+            related_data["split"] = [_convert_db_transaction_to_response(t) for t in members]
 
         logger.info("Returned related transactions for id=%s", transaction_id)
         return ApiResponse(data=related_data)
@@ -833,7 +816,7 @@ async def get_child_transactions(transaction_id: str):
 
 @router.get("/{transaction_id}/group", response_model=ApiResponse)
 async def get_group_transactions(transaction_id: str):
-    """Get all transactions in the same group (transfer, split, or grouped expense)."""
+    """Get all transactions in the same group (transfer or grouped expense)."""
     logger.info("Fetching group transactions for id=%s", transaction_id)
     try:
         transaction = await handle_database_operation(
@@ -843,15 +826,15 @@ async def get_group_transactions(transaction_id: str):
         if not transaction:
             raise HTTPException(status_code=404, detail="Transaction not found")
 
-        if not transaction.get('transaction_group_id'):
+        if not transaction.get('group_id'):
             raise HTTPException(status_code=404, detail="This transaction is not in a group")
 
         group_members = await handle_database_operation(
-            TransactionOperations.get_transfer_group_transactions,
-            str(transaction.get('transaction_group_id')),
+            TransactionOperations.get_group_members,
+            str(transaction.get('group_id')),
         )
 
-        # Tags are already included in get_transfer_group_transactions
+        # Tags are already included in get_group_members
         response_transactions = [_convert_db_transaction_to_response(t) for t in group_members]
 
         # If this is a grouped expense, filter to only return individual transactions (not the collapsed one)

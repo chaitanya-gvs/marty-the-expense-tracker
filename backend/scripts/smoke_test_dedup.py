@@ -93,7 +93,7 @@ async def seed_transactions() -> Dict[str, str]:
         is_shared: bool = False,
         split_share_amount: Optional[float] = None,
         is_grouped_expense: bool = False,
-        transaction_group_id: Optional[str] = None,
+        group_id: Optional[str] = None,
         transaction_source: str = "email_ingestion",
         description: str = "Synthetic tx",
     ) -> str:
@@ -103,7 +103,7 @@ async def seed_transactions() -> Dict[str, str]:
                 (id, transaction_date, description, amount, direction, transaction_type,
                  account, transaction_source, is_deleted, statement_confirmed,
                  reference_number, is_split, is_shared, split_share_amount,
-                 is_grouped_expense, transaction_group_id)
+                 is_grouped_expense, group_id)
             VALUES
                 (gen_random_uuid(), $1, $2, $3, 'debit', 'purchase',
                  $4, $5, false, false,
@@ -121,7 +121,7 @@ async def seed_transactions() -> Dict[str, str]:
             is_shared,
             Decimal(str(split_share_amount)) if split_share_amount is not None else None,
             is_grouped_expense,
-            transaction_group_id,
+            group_id,
         )
         tx_id = row["id"]
         ids[case_key] = tx_id
@@ -160,12 +160,12 @@ async def seed_transactions() -> Dict[str, str]:
         # Case 7 — Grouped expense, real row (is_grouped_expense=false)
         group_uuid = await conn.fetchval("SELECT gen_random_uuid()::text")
         await insert(case_key="c7", amount=1500, tx_date=date(2026, 3, 21),
-                     is_grouped_expense=False, transaction_group_id=group_uuid,
+                     is_grouped_expense=False, group_id=group_uuid,
                      description="Case 7 Grouped real row")
 
         # Case 8 — Grouped expense, synthetic ₹0 placeholder (is_grouped_expense=true)
         await insert(case_key="c8", amount=0, tx_date=date(2026, 3, 21),
-                     is_grouped_expense=True, transaction_group_id=group_uuid,
+                     is_grouped_expense=True, group_id=group_uuid,
                      description="Case 8 Grouped placeholder")
 
         # Case 9 — Statement tx with no email match (no email tx seeded)

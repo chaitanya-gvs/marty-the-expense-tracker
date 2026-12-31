@@ -20,6 +20,8 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy import text
 
+from src.services.grouping.rules import spending_sql  # noqa: E402
+
 
 def _is_due_this_period(last_date: date, period_start: date, recurrence_period: Optional[str]) -> bool:
     """
@@ -81,7 +83,7 @@ async def compute_budget_summary(budget_id: str, period: str) -> Dict[str, Any]:
         period_end = date(year, month, last_day)
 
         # 2. Committed spend — recurring transactions that landed this month
-        committed_rows = (await session.execute(text("""
+        committed_rows = (await session.execute(text(f"""
             SELECT t.recurring_key,
                    t.description,
                    t.user_description,
@@ -93,7 +95,7 @@ async def compute_budget_summary(budget_id: str, period: str) -> Dict[str, Any]:
               AND t.is_deleted = false
               AND t.direction = 'debit'
               AND t.transaction_date BETWEEN :period_start AND :period_end
-              AND (t.transaction_group_id IS NULL OR t.is_split = true OR t.is_grouped_expense = true)
+              AND {spending_sql('t')}
         """), {"category_id": category_id, "period_start": period_start, "period_end": period_end})).mappings().all()
 
         # Build committed items from actual this-month transactions
@@ -114,7 +116,7 @@ async def compute_budget_summary(budget_id: str, period: str) -> Dict[str, Any]:
                 committed_by_key[key]["amount"] += Decimal(str(row["amount"]))
 
         # 3. Projected committed items — recurring items seen in past months but not yet this month
-        projected_rows = (await session.execute(text("""
+        projected_rows = (await session.execute(text(f"""
             SELECT DISTINCT ON (COALESCE(t.recurring_key, t.user_description, t.description))
                    COALESCE(t.recurring_key, t.user_description, t.description) AS key,
                    t.user_description,
@@ -128,7 +130,7 @@ async def compute_budget_summary(budget_id: str, period: str) -> Dict[str, Any]:
               AND t.is_deleted = false
               AND t.direction = 'debit'
               AND t.transaction_date < :period_start
-              AND (t.transaction_group_id IS NULL OR t.is_split = true OR t.is_grouped_expense = true)
+              AND {spending_sql('t')}
             ORDER BY COALESCE(t.recurring_key, t.user_description, t.description),
                      t.transaction_date DESC
         """), {"category_id": category_id, "period_start": period_start})).mappings().all()
@@ -155,7 +157,7 @@ async def compute_budget_summary(budget_id: str, period: str) -> Dict[str, Any]:
         )
 
         # 4. Variable spend — non-recurring debit transactions this month
-        variable_row = (await session.execute(text("""
+        variable_row = (await session.execute(text(f"""
             SELECT COALESCE(SUM(COALESCE(t.split_share_amount, t.amount)), 0) AS total
             FROM transactions t
             WHERE t.category_id = :category_id
@@ -163,7 +165,7 @@ async def compute_budget_summary(budget_id: str, period: str) -> Dict[str, Any]:
               AND t.is_deleted = false
               AND t.direction = 'debit'
               AND t.transaction_date BETWEEN :period_start AND :period_end
-              AND (t.transaction_group_id IS NULL OR t.is_split = true OR t.is_grouped_expense = true)
+              AND {spending_sql('t')}
         """), {"category_id": category_id, "period_start": period_start, "period_end": period_end})).mappings().first()
 
         variable_spend = Decimal(str(variable_row["total"]))

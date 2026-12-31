@@ -37,7 +37,8 @@ class TransactionRow(TypedDict, total=False):
     sub_category: Optional[str]
     tags: List[str]
     split_breakdown: Optional[Dict[str, Any]]
-    transaction_group_id: Optional[str]
+    split_id: Optional[str]
+    group_id: Optional[str]
     transaction_source: str
     reference_number: Optional[str]
     related_mails: Optional[List[str]]

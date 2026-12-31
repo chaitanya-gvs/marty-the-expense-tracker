@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { formatCurrency, formatDate } from "@/lib/format-utils";
 import { Transaction } from "@/lib/types";
-import { apiClient } from "@/lib/api/client";
+import { apiClient, errorText } from "@/lib/api/client";
 import { toast } from "sonner";
 import { Plus, Trash2, ArrowRight, Users } from "lucide-react";
 
@@ -42,11 +42,11 @@ export function TransferGroupSection({
 
   // Find transfer group for this transaction
   const transferGroup = useMemo(() => {
-    if (!transaction.transaction_group_id) return [];
-    return allTransactions.filter(t => t.transaction_group_id === transaction.transaction_group_id);
-  }, [transaction.transaction_group_id, allTransactions]);
+    if (!transaction.group_id) return [];
+    return allTransactions.filter(t => t.group_id === transaction.group_id);
+  }, [transaction.group_id, allTransactions]);
 
-  const isGrouped = !!transaction.transaction_group_id && transferGroup.length > 0;
+  const isGrouped = !!transaction.group_id && transferGroup.length > 0;
 
   const loadSuggestions = async () => {
     setIsLoading(true);
@@ -65,7 +65,7 @@ export function TransferGroupSection({
           t.id !== transaction.id &&
           Math.abs(Math.abs(t.amount) - Math.abs(transaction.amount)) < Math.abs(transaction.amount) * 0.1 && // 10% tolerance
           t.account !== transaction.account && // Different accounts preferred
-          !t.transaction_group_id // Not already in a group
+          !t.group_id // Not already in a group
         )
         .map((t: Transaction) => ({
           id: t.id,
@@ -98,16 +98,16 @@ export function TransferGroupSection({
           onClick: () => handleUngroup(),
         },
       });
-    } catch {
-      toast.error("Failed to create transfer group");
+    } catch (error) {
+      toast.error(errorText(error, "Failed to create transfer group"));
     }
   };
 
   const handleUngroup = async () => {
     try {
-      // Update all transactions in the group to remove transaction_group_id
+      // Update all transactions in the group to clear group_id
       const updatePromises = transferGroup.map(t =>
-        apiClient.updateTransaction(t.id, { transaction_group_id: undefined })
+        apiClient.updateTransaction(t.id, { group_id: null })
       );
       await Promise.all(updatePromises);
       onUngroupTransfer(transaction.id);
@@ -117,14 +117,14 @@ export function TransferGroupSection({
           onClick: () => handleCreateGroup(transferGroup.filter(t => t.id !== transaction.id).map(t => t.id)),
         },
       });
-    } catch {
-      toast.error("Failed to ungroup transfer");
+    } catch (error) {
+      toast.error(errorText(error, "Failed to ungroup transfer"));
     }
   };
 
   const handleRemoveFromGroup = async (transactionId: string) => {
     try {
-      await apiClient.updateTransaction(transactionId, { transaction_group_id: undefined });
+      await apiClient.updateTransaction(transactionId, { group_id: null });
       onRemoveFromTransferGroup(transactionId);
       toast.success("Transaction removed from transfer group", {
         action: {
@@ -132,16 +132,16 @@ export function TransferGroupSection({
           onClick: () => handleAddToGroup([transactionId]),
         },
       });
-    } catch {
-      toast.error("Failed to remove from group");
+    } catch (error) {
+      toast.error(errorText(error, "Failed to remove from group"));
     }
   };
 
   const handleAddToGroup = async (transactionIds: string[]) => {
     try {
-      // Add to existing group by setting the same transaction_group_id
+      // Add to existing group by setting the same group_id
       const updatePromises = transactionIds.map(id =>
-        apiClient.updateTransaction(id, { transaction_group_id: transaction.transaction_group_id })
+        apiClient.updateTransaction(id, { group_id: transaction.group_id })
       );
       await Promise.all(updatePromises);
       onAddToTransferGroup(transactionIds);
@@ -151,8 +151,8 @@ export function TransferGroupSection({
           onClick: () => handleRemoveFromGroup(transactionIds[0]),
         },
       });
-    } catch {
-      toast.error("Failed to add to group");
+    } catch (error) {
+      toast.error(errorText(error, "Failed to add to group"));
     }
   };
 

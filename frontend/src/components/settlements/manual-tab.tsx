@@ -106,6 +106,10 @@ function ParticipantRow({ settlement, isExpanded, onToggle }: ParticipantRowProp
                   const isPaidByParticipant = (tx.paid_by ?? '').toLowerCase().trim() === settlement.participant.toLowerCase().trim();
                   const myShare = tx.my_share ?? 0;
                   const theirShare = tx.participant_share ?? 0;
+                  // Refunds of shared purchases carry negative shares
+                  const isRefund = myShare < 0 || theirShare < 0;
+                  // What each share does to the balance: theirs adds to it when I paid, mine takes from it when they did
+                  const myEffect = isPaidByParticipant ? -myShare : myShare;
                   return (
                     <div key={tx.id} className="py-2.5 border-b border-border/50 last:border-0">
                       {/* Row 1: description + total */}
@@ -120,6 +124,7 @@ function ParticipantRow({ settlement, isExpanded, onToggle }: ParticipantRowProp
                         <p className="text-xs text-muted-foreground min-w-0 truncate">
                           {new Date(tx.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
                           {tx.paid_by && ` · paid by ${tx.paid_by}`}
+                          {isRefund && ' · Refund'}
                         </p>
                         <div className="flex items-center gap-3 shrink-0">
                           <span className="text-xs text-muted-foreground">
@@ -128,11 +133,11 @@ function ParticipantRow({ settlement, isExpanded, onToggle }: ParticipantRowProp
                               'font-mono font-semibold tabular-nums',
                               myShare === 0
                                 ? 'text-muted-foreground'
-                                : isPaidByParticipant
-                                  ? 'text-red-600'
-                                  : 'text-foreground'
+                                : !isPaidByParticipant
+                                  ? 'text-foreground'
+                                  : myEffect < 0 ? 'text-red-600' : 'text-green-600'
                             )}>
-                              {isPaidByParticipant && myShare > 0 ? '-' : ''}{formatCurrency(myShare)}
+                              {myEffect < 0 ? '-' : isPaidByParticipant && myEffect > 0 ? '+' : ''}{formatCurrency(Math.abs(myShare))}
                             </span>
                           </span>
                           <span className="text-xs text-muted-foreground">
@@ -143,9 +148,9 @@ function ParticipantRow({ settlement, isExpanded, onToggle }: ParticipantRowProp
                                 ? 'text-muted-foreground'
                                 : isPaidByParticipant
                                   ? 'text-foreground'
-                                  : 'text-green-600'
+                                  : theirShare < 0 ? 'text-red-600' : 'text-green-600'
                             )}>
-                              {!isPaidByParticipant && theirShare > 0 ? '+' : ''}{formatCurrency(theirShare)}
+                              {theirShare < 0 ? '-' : !isPaidByParticipant && theirShare > 0 ? '+' : ''}{formatCurrency(Math.abs(theirShare))}
                             </span>
                           </span>
                         </div>

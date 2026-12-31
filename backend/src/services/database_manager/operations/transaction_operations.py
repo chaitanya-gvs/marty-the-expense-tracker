@@ -14,26 +14,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..connection import get_session_factory
 from .category_operations import CategoryOperations
+from src.services.grouping.rules import spending_sql, visibility_sql
+from src.services.grouping.totals import (
+    CHANGE_COLUMNS,
+    groups_changed_by,
+    only_sharing_flipped,
+    recalculate_groups,
+)
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
-
-# SQL fragment for filtering transactions to only those visible in the UI:
-# - ungrouped transactions
-# - the representative row in a group (is_grouped_expense = TRUE)
-# - grouped rows where no representative row exists yet (splits, transfers, orphaned groups)
-# Note: Split parts (is_split=TRUE) in a group expense should be hidden when a collapsed row exists
-_TRANSACTION_VISIBILITY_FILTER = """
-  AND (t.transaction_group_id IS NULL
-       OR t.is_grouped_expense = TRUE
-       OR NOT EXISTS (
-         SELECT 1 FROM transactions t2
-         WHERE t2.transaction_group_id = t.transaction_group_id
-           AND t2.is_grouped_expense = true
-           AND t2.is_deleted = false
-       ))
-"""
-
 
 def _normalize_reference_number(ref: Any) -> Optional[str]:
     """Normalize reference_number: map invalid values (nan, empty) to None."""
@@ -76,13 +66,13 @@ class TransactionOperations:
 
     @staticmethod
     def _deduplicate_grouped_expense_collapsed(transactions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Ensure at most one collapsed row per transaction_group_id (fixes duplicate display from migration)."""
+        """Ensure at most one collapsed row per group_id (fixes duplicate display from migration)."""
         # For each group_id, keep only the collapsed row with the smallest id (original)
         group_collapsed: Dict[Any, str] = {}  # group_id -> id to keep
         for t in transactions:
             if t.get("is_grouped_expense") is not True:
                 continue
-            group_id = t.get("transaction_group_id")
+            group_id = t.get("group_id")
             if not group_id:
                 continue
             t_id = str(t.get("id", ""))
@@ -92,7 +82,7 @@ class TransactionOperations:
         # Include non-collapsed rows; for collapsed, include only the one we're keeping per group
         return [
             t for t in transactions
-            if not (t.get("transaction_group_id") and t.get("is_grouped_expense") is True)
+            if not (t.get("group_id") and t.get("is_grouped_expense") is True)
             or str(t.get("id", "")) in keep_ids
         ]
 
@@ -117,7 +107,8 @@ class TransactionOperations:
         related_mails: Optional[List[str]] = None,
         source_file: Optional[str] = None,
         raw_data: Optional[Dict[str, Any]] = None,
-        transaction_group_id: Optional[str] = None,
+        split_id: Optional[str] = None,
+        group_id: Optional[str] = None,
         is_split: Optional[bool] = None,
         is_grouped_expense: Optional[bool] = None,
         transaction_source: Optional[str] = "manual_entry",
@@ -138,12 +129,12 @@ class TransactionOperations:
                         transaction_date, transaction_time, amount, split_share_amount,
                         direction, transaction_type, is_shared, is_split, is_grouped_expense, split_breakdown, paid_by,
                         account, category_id, sub_category, tags, description, notes, reference_number,
-                        related_mails, source_file, raw_data, transaction_group_id, transaction_source
+                        related_mails, source_file, raw_data, split_id, group_id, transaction_source
                     ) VALUES (
                         :transaction_date, :transaction_time, :amount, :split_share_amount,
                         :direction, :transaction_type, :is_shared, :is_split, :is_grouped_expense, :split_breakdown, :paid_by,
                         :account, :category_id, :sub_category, :tags, :description, :notes, :reference_number,
-                        :related_mails, :source_file, :raw_data, :transaction_group_id, :transaction_source
+                        :related_mails, :source_file, :raw_data, :split_id, :group_id, :transaction_source
                     ) RETURNING id
                 """), {
                     "transaction_date": transaction_date,
@@ -165,7 +156,8 @@ class TransactionOperations:
                     "related_mails": related_mails,
                     "source_file": source_file,
                     "raw_data": raw_data,
-                    "transaction_group_id": transaction_group_id,
+                    "split_id": split_id,
+                    "group_id": group_id,
                     "is_split": is_split,
                     "is_grouped_expense": is_grouped_expense,
                     "transaction_source": transaction_source,
@@ -173,7 +165,11 @@ class TransactionOperations:
             )
             transaction_id = result.fetchone()[0]
             await session.commit()
-            return str(transaction_id)
+
+        # The group row is the total; any other new row in a group is a new member
+        if group_id and not is_grouped_expense:
+            await recalculate_groups([group_id])
+        return str(transaction_id)
 
     @staticmethod
     async def get_transaction_by_id(transaction_id: str) -> Optional[Dict[str, Any]]:
@@ -219,7 +215,7 @@ class TransactionOperations:
                     LEFT JOIN transaction_tags tt ON t.id = tt.transaction_id
                     LEFT JOIN tags tag ON tt.tag_id = tag.id AND tag.is_active = true
                     WHERE t.is_deleted = false
-                    {_TRANSACTION_VISIBILITY_FILTER}
+                    AND {visibility_sql('t')}
                     GROUP BY t.id, c.name
                     ORDER BY t.transaction_date {order_by}, t.created_at {order_by}, t.id {order_by}
                     LIMIT :limit OFFSET :offset
@@ -284,7 +280,7 @@ class TransactionOperations:
                     LEFT JOIN tags tag ON tt.tag_id = tag.id AND tag.is_active = true
                     WHERE t.transaction_date BETWEEN :start_date AND :end_date
                       AND t.is_deleted = false
-                    {_TRANSACTION_VISIBILITY_FILTER}
+                    AND {visibility_sql('t')}
                     GROUP BY t.id, c.name
                     ORDER BY t.transaction_date {order_by}, t.created_at {order_by}, t.id {order_by}
                     LIMIT :limit OFFSET :offset
@@ -391,27 +387,78 @@ class TransactionOperations:
             return TransactionOperations._process_transactions(transactions)
 
     @staticmethod
-    async def get_transfer_group_transactions(transaction_group_id: str) -> List[Dict[str, Any]]:
-        """Get all transactions in a transfer group or split group"""
+    async def get_group_members(group_id: str) -> List[Dict[str, Any]]:
+        """
+        The live rows of a group, the group row included. A split piece also carries
+        split_parent, the row it was split from (kept or deleted), else None.
+        """
+        rows = await TransactionOperations._get_members(
+            "group_id",
+            group_id,
+            columns="parent.id AS parent_id, parent.description AS parent_description,"
+            " parent.amount AS parent_amount",
+            join="""LEFT JOIN LATERAL (
+                        SELECT p.id, COALESCE(NULLIF(p.user_description, ''), p.description) AS description,
+                               p.amount
+                        FROM transactions p
+                        WHERE t.is_split AND p.split_id = t.split_id AND p.is_split IS NOT TRUE
+                        ORDER BY p.is_deleted, p.created_at
+                        LIMIT 1
+                    ) parent ON true""",
+            group_by="parent.id, parent.description, parent.amount",
+        )
+        for row in rows:
+            parent_id = row.pop("parent_id")
+            description, amount = row.pop("parent_description"), row.pop("parent_amount")
+            row["split_parent"] = (
+                {"id": str(parent_id), "description": description, "amount": float(amount)} if parent_id else None
+            )
+        return rows
+
+    @staticmethod
+    async def get_split_members(split_id: str) -> List[Dict[str, Any]]:
+        """
+        The live rows of a split: the original, if kept, and the pieces. A grouped row
+        also carries group_label: its group row's description, else "Transfer group".
+        """
+        return await TransactionOperations._get_members(
+            "split_id",
+            split_id,
+            # Old data can hold two group rows; the lowest id is the one the list shows
+            columns="""CASE WHEN t.group_id IS NOT NULL THEN COALESCE((
+                           SELECT COALESCE(NULLIF(head.user_description, ''), head.description)
+                           FROM transactions head
+                           WHERE head.group_id = t.group_id AND head.is_grouped_expense AND NOT head.is_deleted
+                           ORDER BY head.id LIMIT 1
+                       ), 'Transfer group') END AS group_label""",
+        )
+
+    @staticmethod
+    async def _get_members(
+        column: str, value: str, *, columns: str, join: str = "", group_by: str = ""
+    ) -> List[Dict[str, Any]]:
+        # Only value is user input; the SQL fragments are the constants above
         session_factory = get_session_factory()
         async with session_factory() as session:
             result = await session.execute(
-                text("""
+                text(f"""
                     SELECT t.*,
                            c.name as category,
                            COALESCE(
                                STRING_AGG(tag.name, ',' ORDER BY tag.name),
                                ''
-                           ) as tags
+                           ) as tags,
+                           {columns}
                     FROM transactions t
                     LEFT JOIN categories c ON t.category_id = c.id
                     LEFT JOIN transaction_tags tt ON t.id = tt.transaction_id
                     LEFT JOIN tags tag ON tt.tag_id = tag.id AND tag.is_active = true
-                    WHERE t.transaction_group_id = :transaction_group_id
+                    {join}
+                    WHERE t.{column} = :value
                       AND t.is_deleted = false
-                    GROUP BY t.id, c.name
+                    GROUP BY t.id, c.name{", " + group_by if group_by else ""}
                     ORDER BY t.transaction_date, t.created_at
-                """), {"transaction_group_id": transaction_group_id}
+                """), {"value": value}
             )
             rows = result.fetchall()
             transactions = []
@@ -478,7 +525,7 @@ class TransactionOperations:
                     'direction', 'transaction_type', 'is_shared', 'is_flagged', 'split_breakdown',
                     'account', 'category_id', 'sub_category', 'tags', 'user_description', 'notes',
                     'reference_number', 'related_mails', 'source_file', 'raw_data',
-                    'transaction_group_id', 'is_deleted', 'deleted_at', 'original_date'
+                    'split_id', 'group_id', 'is_deleted', 'deleted_at', 'original_date'
                 ]:
                     set_clauses.append(f"{field} = :{field}")
                     # Handle JSON fields that need to be encoded
@@ -496,9 +543,29 @@ class TransactionOperations:
                 WHERE id = :transaction_id
             """
 
+            # Only these can change what a row adds to a group
+            before = None
+            if updates.keys() & {
+                'amount', 'split_share_amount', 'direction', 'is_shared', 'split_breakdown',
+                'group_id', 'is_deleted',
+            }:
+                result = await session.execute(
+                    text(f"SELECT {CHANGE_COLUMNS} FROM transactions WHERE id = :id FOR UPDATE"),
+                    {"id": transaction_id},
+                )
+                before = result.mappings().first()
+                query += f" RETURNING {CHANGE_COLUMNS}"
+
             result = await session.execute(text(query), params)
+            after = result.mappings().first() if before else None
+            updated = after is not None if before else result.rowcount > 0
             await session.commit()
-            return result.rowcount > 0
+
+        if after:
+            await recalculate_groups(
+                groups_changed_by(before, after), only_sharing_flipped(before, after)
+            )
+        return updated
 
     @staticmethod
     async def delete_transaction(transaction_id: str) -> bool:
@@ -513,11 +580,17 @@ class TransactionOperations:
                         updated_at = NOW()
                     WHERE id = :transaction_id
                       AND is_deleted = false
+                    RETURNING group_id
                 """),
                 {"transaction_id": transaction_id}
             )
+            row = result.first()
             await session.commit()
-            return result.rowcount > 0
+
+        # Deleting a group row counts too: another one of the group then carries the total
+        if row and row.group_id:
+            await recalculate_groups([row.group_id])
+        return row is not None
 
     @staticmethod
     async def exists_matching(
@@ -578,7 +651,7 @@ class TransactionOperations:
                     FROM transactions t
                     LEFT JOIN categories c ON t.category_id = c.id
                     WHERE t.is_deleted = false
-                    {_TRANSACTION_VISIBILITY_FILTER}
+                    AND {visibility_sql('t')}
                       AND (
                         LOWER(t.description) LIKE :search_term
                         OR LOWER(COALESCE(t.user_description, '')) LIKE :search_term
@@ -832,10 +905,13 @@ class TransactionOperations:
                         OR raw_data::jsonb->>'id' IN ({placeholders})
                         OR raw_data::jsonb->>'external_id' IN ({placeholders})
                       )
+                    RETURNING group_id, is_grouped_expense
                 """)
                 result = await session.execute(update_sql, params)
+                deleted = result.fetchall()
                 await session.commit()
-                rowcount = result.rowcount or 0
+                rowcount = len(deleted)
+                await recalculate_groups(row.group_id for row in deleted if not row.is_grouped_expense)
                 logger.info(
                     "Soft-deleted %s local Splitwise transaction(s) for %s Splitwise expense id(s)",
                     rowcount,
@@ -1024,13 +1100,13 @@ class TransactionOperations:
                         transaction_date, transaction_time, amount, split_share_amount,
                         direction, transaction_type, is_shared, split_breakdown, paid_by,
                         account, sub_category, tags, description, notes, reference_number,
-                        related_mails, source_file, raw_data, transaction_group_id, transaction_source,
+                        related_mails, source_file, raw_data, split_id, group_id, transaction_source,
                         email_message_id, statement_confirmed
                     ) VALUES (
                         :transaction_date, :transaction_time, :amount, :split_share_amount,
                         :direction, :transaction_type, :is_shared, :split_breakdown, :paid_by,
                         :account, :sub_category, :tags, :description, :notes, :reference_number,
-                        :related_mails, :source_file, :raw_data, :transaction_group_id, :transaction_source,
+                        :related_mails, :source_file, :raw_data, :split_id, :group_id, :transaction_source,
                         :email_message_id, :statement_confirmed
                     )
                 """)
@@ -1357,7 +1433,7 @@ class TransactionOperations:
             splitwise_ids_list = list(splitwise_id_to_transaction.keys())
             placeholders = ','.join([f':id_{i}' for i in range(len(splitwise_ids_list))])
             query = text(f"""
-                SELECT id, reference_number, raw_data
+                SELECT id, reference_number, raw_data, {CHANGE_COLUMNS}
                 FROM transactions
                 WHERE LOWER(account) = 'splitwise'
                   AND is_deleted = false
@@ -1377,6 +1453,8 @@ class TransactionOperations:
 
             # Create mapping of splitwise_id to transaction_id
             existing_transaction_ids = {}
+            grouped_before = {str(row.id): row._mapping for row in existing_rows if row.group_id}
+            stale_groups: set = set()
             processed_ids = set()
             live_row_counts: Dict[str, int] = {}
 
@@ -1460,9 +1538,13 @@ class TransactionOperations:
                                 SET {', '.join(set_clauses)}
                                 WHERE id = :transaction_id
                                   AND is_deleted = false
+                                RETURNING {CHANGE_COLUMNS}
                             """)
 
-                            await session.execute(update_query, update_params)
+                            result = await session.execute(update_query, update_params)
+                            after = result.mappings().first()
+                            if transaction_id in grouped_before and after:
+                                stale_groups |= groups_changed_by(grouped_before[transaction_id], after)
                             updated_count += 1
                             desc = (prepared_data.get("description") or "")[:200]
                             logger.info(
@@ -1485,6 +1567,7 @@ class TransactionOperations:
                     transactions_to_insert.append(transaction)
 
             await session.commit()
+            await recalculate_groups(stale_groups)
             logger.info(f"Upserted {updated_count} Splitwise transactions, {len(transactions_to_insert)} to insert")
             return updated_count, transactions_to_insert, upsert_updates
 
@@ -1937,7 +2020,8 @@ class TransactionOperations:
             "related_mails": transaction.get('related_mails') or [],
             "source_file": transaction.get('source_file', ''),
             "raw_data": TransactionOperations._prepare_raw_data_for_json(transaction.get('raw_data')),
-            "transaction_group_id": None,
+            "split_id": None,
+            "group_id": None,
             "transaction_source": transaction.get("transaction_source") or default_source,
             "email_message_id": transaction.get('email_message_id'),
             "statement_confirmed": transaction.get('statement_confirmed', False),
@@ -1983,9 +2067,7 @@ class TransactionOperations:
             # Build WHERE clause
             where_conditions = [
                 "t.is_deleted = false",
-                # Exclude parent transactions in split groups - only count the split parts (is_split = True)
-                # Include collapsed grouped expenses (is_grouped_expense = True)
-                "(t.transaction_group_id IS NULL OR t.is_split = true OR t.is_grouped_expense = true)"
+                spending_sql("t")
             ]
             params = {}
 

@@ -6,6 +6,7 @@ from typing import List, Dict, Any
 from sqlalchemy import text
 
 from ..connection import get_session_factory
+from src.services.grouping.rules import split_original_sql
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -26,7 +27,7 @@ class SuggestionOperations:
             start_date = datetime.now() - timedelta(days=days_back)
 
             result = await session.execute(
-                text("""
+                text(f"""
                     SELECT
                         t1.id as t1_id, t1.transaction_date as t1_date, t1.amount as t1_amount,
                         t1.direction as t1_direction, t1.account as t1_account,
@@ -46,8 +47,10 @@ class SuggestionOperations:
                         AND t1.direction != t2.direction
                         AND ABS(t1.amount) >= :min_amount
                         AND ABS(t2.amount) >= :min_amount
-                        AND t1.transaction_group_id IS NULL
-                        AND t2.transaction_group_id IS NULL
+                        AND t1.group_id IS NULL
+                        AND t2.group_id IS NULL
+                        AND NOT {split_original_sql('t1')}
+                        AND NOT {split_original_sql('t2')}
                     )
                     WHERE t1.id < t2.id
                     ORDER BY amount_diff ASC, time_diff_hours ASC
