@@ -2,13 +2,14 @@
 API schemas for account endpoints.
 """
 
+import re
 from datetime import date
 from typing import Annotated, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, Field, SecretStr, StringConstraints, model_validator
 
-AccountType = Literal["credit_card", "savings", "current"]
+AccountType = Literal["credit_card", "savings", "current", "cash"]
 
 
 def _blank_to_none(value):
@@ -29,17 +30,48 @@ Day = Annotated[int, Field(ge=1, le=31)]
 
 
 class AccountCreate(BaseModel):
-    """Schema for creating an account"""
+    """
+    Schema for creating an account.
+
+    A cash account has no bank and no statements: only its nickname and type are
+    needed, and the rest is filled in. Every other type needs the statement
+    sender and password.
+    """
     nickname: RequiredText
     bank_name: RequiredText
     account_type: AccountType
     account_number: RequiredText
-    statement_sender: Senders
-    statement_password: Password
+    # Checked in statement_details_for_banks: cash accounts leave them empty.
+    statement_sender: Annotated[str, StringConstraints(strip_whitespace=True)]
+    statement_password: SecretStr
     alert_sender: OptionalText = None
     statement_match: OptionalText = None
     parser_key: OptionalText = None
     billing_cycle_start: Optional[Day] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def cash_needs_no_bank(cls, data):
+        if isinstance(data, dict) and data.get("account_type") == "cash":
+            nickname = data.get("nickname")
+            data = {
+                "bank_name": nickname.strip() if isinstance(nickname, str) and nickname.strip() else "Cash",
+                "account_number": "cash",
+                "statement_sender": "",
+                "statement_password": "",
+                **data,
+            }
+        return data
+
+    @model_validator(mode="after")
+    def statement_details_for_banks(self):
+        if self.account_type == "cash":
+            return self
+        if not re.search(r"[^,\s]", self.statement_sender):
+            raise ValueError("statement_sender needs at least one address")
+        if not self.statement_password.get_secret_value():
+            raise ValueError("statement_password cannot be empty")
+        return self
 
 
 class AccountUpdate(BaseModel):

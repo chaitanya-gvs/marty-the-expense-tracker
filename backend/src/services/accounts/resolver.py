@@ -19,6 +19,9 @@ def accounts_for_sender(accounts: list[dict], sender: str) -> list[dict]:
     Addresses are compared whole: "statements@x.in" is not "cc.statements@x.in".
     """
     wanted = sender.strip().lower()
+    if not wanted:
+        # Accounts without statements (cash) have an empty sender; it is no address to match.
+        return []
     return [
         account for account in accounts
         if account.get("is_active", True)

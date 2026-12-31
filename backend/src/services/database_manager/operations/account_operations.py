@@ -170,7 +170,11 @@ class AccountOperations:
             values["slug"] = make_slug(
                 values["nickname"], {o["slug"] for o in others} | {"splitwise"}
             )
-            values["statement_password"] = encrypt(values["statement_password"])
+            # A cash account has no statement password; keep it empty, not an encrypted blank.
+            values["statement_password"] = (
+                encrypt(values["statement_password"]) if values["statement_password"] else ""
+            )
+            values["statement_sender"] = values["statement_sender"] or ""
             columns = ", ".join(values)
             placeholders = ", ".join(f":{column}" for column in values)
             result = await session.execute(
@@ -298,6 +302,8 @@ class AccountOperations:
                 text("SELECT * FROM accounts WHERE is_active = true")
             )
             email_lower = email.strip().lower()
+            if not email_lower:
+                return None  # accounts without statements (cash) have an empty sender
             for row in result.fetchall():
                 account = dict(row._mapping)
                 senders = [s.strip().lower() for s in (account.get("statement_sender") or "").split(",")]

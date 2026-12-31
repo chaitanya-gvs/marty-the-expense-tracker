@@ -24,6 +24,7 @@ const ACCOUNT_TYPES: Record<AccountType, string> = {
   credit_card: "Credit card",
   savings: "Savings",
   current: "Current",
+  cash: "Cash",
 };
 
 const NO_PARSER = "none";
@@ -46,6 +47,22 @@ function toForm(account: ManagedAccount | null) {
 type AccountForm = ReturnType<typeof toForm>;
 
 function toPayload(form: AccountForm): AccountCreate {
+  if (form.account_type === "cash") {
+    // Cash has no bank, statements or alerts: only the nickname matters.
+    const nickname = form.nickname.trim();
+    return {
+      nickname,
+      bank_name: form.bank_name.trim() || nickname,
+      account_type: "cash",
+      account_number: form.account_number.trim() || "cash",
+      statement_sender: "",
+      statement_password: "",
+      alert_sender: null,
+      statement_match: null,
+      parser_key: null,
+      billing_cycle_start: null,
+    };
+  }
   return {
     ...form,
     nickname: form.nickname.trim(),
@@ -86,6 +103,8 @@ function AccountFormDialog({ account, onClose }: AccountFormDialogProps) {
 
   const set = (field: keyof AccountForm, value: string) =>
     setForm((current) => ({ ...current, [field]: value }));
+
+  const isCash = form.account_type === "cash";
 
   // Keep the account's own key selectable even if the server no longer lists it.
   const keys = parserKeys.map((parser) => parser.key);
@@ -134,7 +153,7 @@ function AccountFormDialog({ account, onClose }: AccountFormDialogProps) {
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
           {textField("nickname", "Nickname", { required: true })}
-          {textField("bank_name", "Bank name", { required: true })}
+          {!isCash && textField("bank_name", "Bank name", { required: true })}
           <div className="space-y-2">
             <Label htmlFor="account-type">Account type</Label>
             <Select value={form.account_type} onValueChange={(value) => set("account_type", value)}>
@@ -148,52 +167,61 @@ function AccountFormDialog({ account, onClose }: AccountFormDialogProps) {
               </SelectContent>
             </Select>
           </div>
-          {textField("account_number", "Account number", { required: true })}
-          {textField(
-            "statement_sender",
-            "Statement sender",
-            { required: true },
-            "Email address statements come from. Separate several with commas."
+          {isCash && (
+            <p className="text-sm text-muted-foreground">
+              Cash has no statements. Add its transactions by hand, or move them here from another account.
+            </p>
           )}
-          {textField(
-            "statement_password",
-            "Statement password",
-            { type: "password", autoComplete: "new-password", required: !account },
-            account
-              ? account.has_password
-                ? "A password is saved. Leave blank to keep it."
-                : "No password is saved."
-              : "Used to open the statement PDF. It is never shown again."
+          {!isCash && (
+            <>
+              {textField("account_number", "Account number", { required: true })}
+              {textField(
+                "statement_sender",
+                "Statement sender",
+                { required: true },
+                "Email address statements come from. Separate several with commas."
+              )}
+              {textField(
+                "statement_password",
+                "Statement password",
+                { type: "password", autoComplete: "new-password", required: !account },
+                account
+                  ? account.has_password
+                    ? "A password is saved. Leave blank to keep it."
+                    : "No password is saved."
+                  : "Used to open the statement PDF. It is never shown again."
+              )}
+              {textField("alert_sender", "Alert sender (optional)")}
+              {textField(
+                "statement_match",
+                "Statement match (optional)",
+                {},
+                "Only needed if two accounts get statements from the same address"
+              )}
+              <div className="space-y-2">
+                <Label htmlFor="account-parser">Statement parser</Label>
+                <Select
+                  value={form.parser_key || NO_PARSER}
+                  onValueChange={(value) => set("parser_key", value === NO_PARSER ? "" : value)}
+                >
+                  <SelectTrigger id="account-parser">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={NO_PARSER}>None (extraction not set up)</SelectItem>
+                    {keys.map((key) => (
+                      <SelectItem key={key} value={key}>{key}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              {textField("billing_cycle_start", "Billing cycle start day (optional)", {
+                type: "number",
+                min: 1,
+                max: 31,
+              })}
+            </>
           )}
-          {textField("alert_sender", "Alert sender (optional)")}
-          {textField(
-            "statement_match",
-            "Statement match (optional)",
-            {},
-            "Only needed if two accounts get statements from the same address"
-          )}
-          <div className="space-y-2">
-            <Label htmlFor="account-parser">Statement parser</Label>
-            <Select
-              value={form.parser_key || NO_PARSER}
-              onValueChange={(value) => set("parser_key", value === NO_PARSER ? "" : value)}
-            >
-              <SelectTrigger id="account-parser">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NO_PARSER}>None (extraction not set up)</SelectItem>
-                {keys.map((key) => (
-                  <SelectItem key={key} value={key}>{key}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          {textField("billing_cycle_start", "Billing cycle start day (optional)", {
-            type: "number",
-            min: 1,
-            max: 31,
-          })}
           {error && (
             <p role="alert" className="text-sm text-red-600 dark:text-red-400">
               {error.message}
@@ -239,13 +267,15 @@ export function AccountsManager() {
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="font-medium">{account.nickname ?? account.bank_name}</h3>
           <Badge variant="secondary" className="text-xs">{ACCOUNT_TYPES[account.account_type]}</Badge>
-          {!account.parser_key && (
+          {!account.parser_key && account.account_type !== "cash" && (
             <Badge variant="outline" className="text-xs">Extraction not set up yet</Badge>
           )}
         </div>
-        <p className="text-sm text-muted-foreground break-words">
-          {account.bank_name} · {account.account_number} · {account.statement_sender}
-        </p>
+        {account.account_type !== "cash" && (
+          <p className="text-sm text-muted-foreground break-words">
+            {account.bank_name} · {account.account_number} · {account.statement_sender}
+          </p>
+        )}
         {account.last_statement_date && (
           <p className="text-xs text-muted-foreground">
             Last statement: {account.last_statement_date}

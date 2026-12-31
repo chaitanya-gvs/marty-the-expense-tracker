@@ -37,6 +37,13 @@ def test_single_account_for_sender_needs_no_match():
     assert resolve_statement_account([card_a], "cc@bank.in", "any", "s.pdf") is card_a
 
 
+def test_an_account_without_a_sender_matches_no_sender_not_even_an_empty_one():
+    cash = _card("Cash", statement_sender="")
+    for sender in ("", "  ", "cc@bank.in"):
+        with pytest.raises(NoAccountError):
+            resolve_statement_account([cash], sender, "any", "s.pdf")
+
+
 def test_sender_is_matched_exactly_within_a_comma_separated_list():
     card = _card("Listed", statement_sender="old@bank.in, CC@bank.in")
     assert resolve_statement_account([card], "cc@bank.in", "any", "s.pdf") is card
