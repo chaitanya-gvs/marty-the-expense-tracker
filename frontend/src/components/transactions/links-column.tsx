@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { Split, ArrowLeftRight } from "lucide-react";
 import { Transaction } from "@/lib/types";
 import { GroupTransferModal } from "./group-transfer-modal";
+import { isSplitPiece } from "@/lib/transaction-rules";
 
 interface LinksColumnProps {
   transaction: Transaction;
@@ -32,15 +33,18 @@ export function LinksColumn({
 }: LinksColumnProps) {
   const [isGroupTransferModalOpen, setIsGroupTransferModalOpen] = useState(false);
 
-  // Find transaction group for transfers or splits
   const transactionGroup = useMemo(() => {
-    if (!transaction.transaction_group_id) return [];
-    return allTransactions.filter(t => t.transaction_group_id === transaction.transaction_group_id);
-  }, [transaction.transaction_group_id, allTransactions]);
+    if (!transaction.group_id) return [];
+    return allTransactions.filter(t => t.group_id === transaction.group_id);
+  }, [transaction.group_id, allTransactions]);
 
-  // Determine if this is a transfer group or split group
-  const isTransferGroup = !!transaction.transaction_group_id && !transaction.is_split && transactionGroup.length > 0;
-  const isSplitGroup = !!transaction.transaction_group_id && transaction.is_split && transactionGroup.length > 0;
+  const splitRows = useMemo(() => {
+    if (!transaction.split_id) return [];
+    return allTransactions.filter(t => t.split_id === transaction.split_id);
+  }, [transaction.split_id, allTransactions]);
+
+  const isTransferGroup = !!transaction.group_id && transactionGroup.length > 0;
+  const isSplitGroup = isSplitPiece(transaction) && splitRows.length > 0;
 
   const handleTransferClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -49,8 +53,8 @@ export function LinksColumn({
     if (isTransferGroup) {
       // Active: open drawer to view group
       onOpenDrawer?.(transaction);
-    } else if (!isSplitGroup) {
-      // Inactive: open modal to group (only if not already in a split group)
+    } else {
+      // Inactive: open modal to group
       setIsGroupTransferModalOpen(true);
     }
   };
@@ -75,7 +79,7 @@ export function LinksColumn({
   const handleSplitHover = () => {
     // Highlight split group
     if (isSplitGroup && onHighlightTransactions) {
-      onHighlightTransactions(transactionGroup.map(t => t.id));
+      onHighlightTransactions(splitRows.map(t => t.id));
     }
   };
 
@@ -108,34 +112,32 @@ export function LinksColumn({
         </div>
       )}
 
-      {/* Transfer icon button - show for non-split transactions */}
-      {!isSplitGroup && (
-        <div className="relative">
-          <Button
-            variant="ghost"
-            size="sm"
-            className={cn(
-              "h-8 w-8 p-0 rounded-full transition-all duration-200",
-              isTransferGroup
-                ? "bg-sky-100 text-sky-600 hover:bg-sky-200 dark:bg-sky-900 dark:text-sky-400 dark:hover:bg-sky-800"
-                : "bg-gray-100 text-gray-400 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-500 dark:hover:bg-gray-700"
-            )}
-            onClick={handleTransferClick}
-            onMouseEnter={handleTransferHover}
-            onMouseLeave={handleMouseLeave}
-            title={isTransferGroup ? "View transfer group" : "Group as transfer"}
-          >
-            <ArrowLeftRight className="h-4 w-4" />
-          </Button>
-        </div>
-      )}
+      {/* Transfer icon button */}
+      <div className="relative">
+        <Button
+          variant="ghost"
+          size="sm"
+          className={cn(
+            "h-8 w-8 p-0 rounded-full transition-all duration-200",
+            isTransferGroup
+              ? "bg-sky-100 text-sky-600 hover:bg-sky-200 dark:bg-sky-900 dark:text-sky-400 dark:hover:bg-sky-800"
+              : "bg-gray-100 text-gray-400 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-500 dark:hover:bg-gray-700"
+          )}
+          onClick={handleTransferClick}
+          onMouseEnter={handleTransferHover}
+          onMouseLeave={handleMouseLeave}
+          title={isTransferGroup ? "View transfer group" : "Group as transfer"}
+        >
+          <ArrowLeftRight className="h-4 w-4" />
+        </Button>
+      </div>
 
       {/* Modals */}
       {isGroupTransferModalOpen && (
         <GroupTransferModal
           key={`group-transfer-${transaction.id}`}
           transaction={transaction}
-          transferGroup={transactionGroup.filter(t => !t.is_split)}
+          transferGroup={transactionGroup}
           allTransactions={allTransactions}
           isOpen={isGroupTransferModalOpen}
           onClose={() => setIsGroupTransferModalOpen(false)}

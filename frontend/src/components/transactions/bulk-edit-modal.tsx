@@ -10,6 +10,7 @@ import { useBulkUpdateTransactions, useUpdateTransaction } from "@/hooks/use-tra
 import { useCategories } from "@/hooks/use-categories";
 import { useTags } from "@/hooks/use-tags";
 import { Transaction, Tag } from "@/lib/types";
+import { errorText, failedCount } from "@/lib/api/client";
 import { Loader2, Users, ChevronDown, ChevronRight, Replace } from "lucide-react";
 import { toast } from "sonner";
 import { CategorySelector } from "./category-selector";
@@ -123,8 +124,10 @@ export function BulkEditModal({
 
       const transactionIds = selectedTransactions.map(t => t.id);
 
+      let failed = 0;
       if (Object.keys(updates).length > 0) {
-        await bulkUpdateTransactions.mutateAsync({ transactionIds, updates });
+        const response = await bulkUpdateTransactions.mutateAsync({ transactionIds, updates });
+        failed = failedCount(response.data);
       }
 
       if (isFindReplace && findText.trim()) {
@@ -151,11 +154,15 @@ export function BulkEditModal({
         );
       }
 
-      toast.success(`Updated ${selectedTransactions.length} transaction${selectedTransactions.length !== 1 ? "s" : ""}`);
+      if (failed > 0) {
+        toast.error(`${failed} of ${selectedTransactions.length} transactions could not be changed`);
+      }
+      const updated = selectedTransactions.length - failed;
+      if (updated > 0) toast.success(`Updated ${updated} transaction${updated !== 1 ? "s" : ""}`);
       await new Promise(resolve => setTimeout(resolve, 200));
       onClose();
-    } catch {
-      toast.error("Failed to update transactions");
+    } catch (error) {
+      toast.error(errorText(error, "Failed to update transactions"));
     }
   };
 

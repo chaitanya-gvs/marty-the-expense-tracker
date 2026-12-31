@@ -64,6 +64,15 @@ export function useCreateTransaction() {
   });
 }
 
+const GROUP_TOTAL_FIELDS = [
+  "amount",
+  "direction",
+  "split_share_amount",
+  "is_shared",
+  "split_breakdown",
+  "is_deleted",
+] as const;
+
 export function useUpdateTransaction() {
   const queryClient = useQueryClient();
 
@@ -185,6 +194,13 @@ export function useUpdateTransaction() {
 
       // Update single transaction cache
       queryClient.setQueryData(["transaction", variables.id], updatedTransaction);
+
+      // A member's change also changes its group row, which this response does not carry
+      const changesGroupTotal =
+        "group_id" in variables.updates ||
+        (!!updatedTransaction.group_id &&
+          GROUP_TOTAL_FIELDS.some((field) => field in variables.updates));
+      if (changesGroupTotal) invalidateTransactionLists(queryClient);
     },
   });
 }
@@ -270,13 +286,8 @@ export function useBulkUpdateTransactions() {
       // Invalidate tags query in case new tags were created
       queryClient.invalidateQueries({ queryKey: ["tags"] });
 
-      // Get updated transactions from response
-      // Handle both direct array and wrapped response
-      let updatedTransactions: Transaction[] = [];
-
-      if (Array.isArray(response?.data)) {
-        updatedTransactions = response.data;
-      }
+      const result = response.data;
+      const updatedTransactions = Array.isArray(result) ? result : result.updated_transactions;
 
       if (updatedTransactions.length > 0) {
         // Update infinite query cache with the returned data

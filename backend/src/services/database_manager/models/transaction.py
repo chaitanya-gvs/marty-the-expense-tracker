@@ -18,7 +18,8 @@ class Transaction(Base):
     __tablename__ = "transactions"
     
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=func.gen_random_uuid())
-    transaction_group_id: Mapped[Optional[UUID]] = mapped_column(nullable=True)
+    split_id: Mapped[Optional[UUID]] = mapped_column(nullable=True)  # pieces of one split row
+    group_id: Mapped[Optional[UUID]] = mapped_column(nullable=True)  # separate rows put together
     transaction_date: Mapped[date] = mapped_column(Date, nullable=False)
     original_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     transaction_time: Mapped[Optional[time]] = mapped_column(Time, nullable=True)
@@ -61,6 +62,8 @@ class Transaction(Base):
     # Indexes
     __table_args__ = (
         Index('idx_transactions_account', 'account'),
+        Index('idx_transactions_split_id', 'split_id'),
+        Index('idx_transactions_group_id', 'group_id'),
         Index('idx_transactions_category_id', 'category_id'),
         Index('idx_transactions_date', 'transaction_date'),
         Index('idx_transactions_direction', 'direction'),

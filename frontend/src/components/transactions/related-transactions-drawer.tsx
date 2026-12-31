@@ -22,7 +22,9 @@ import {
   ArrowDown, ArrowRight, ArrowLeftRight, Unlink, Trash2,
   Layers, Split, CornerUpLeft, Check, AlertTriangle,
 } from "lucide-react";
-import { apiClient } from "@/lib/api/client";
+import { apiClient, errorText } from "@/lib/api/client";
+import { useQueryClient } from "@tanstack/react-query";
+import { invalidateTransactionLists } from "@/hooks/use-transactions";
 import { cn } from "@/lib/utils";
 
 interface RelatedTransactionsDrawerProps {
@@ -30,12 +32,17 @@ interface RelatedTransactionsDrawerProps {
   parentTransaction?: Transaction;
   childTransactions?: Transaction[];
   transferGroup?: Transaction[];
+  /** The rows of this row's split: the original, if kept, and the pieces. */
+  splitRows?: Transaction[];
+  /** Whether splitRows came from the server; the loaded list never holds an original. */
+  isSplitFetched?: boolean;
   isOpen: boolean;
   onClose: () => void;
   onUnlink: () => void;
   onUnlinkChild?: (childId: string) => void;
   onUngroup: () => void;
   onRemoveFromGroup: (transactionId: string) => void;
+  onOpenSplit?: (transaction: Transaction) => void;
   /** When set, overrides inferred mode (e.g. "groupedExpense" when opened from group expense icon). */
   modeOverride?: "split" | "transfer" | "groupedExpense";
 }
@@ -69,12 +76,15 @@ export function RelatedTransactionsDrawer({
   parentTransaction,
   childTransactions = [],
   transferGroup = [],
+  splitRows = [],
+  isSplitFetched = false,
   isOpen,
   onClose,
   onUnlink,
   onUnlinkChild,
   onUngroup,
   onRemoveFromGroup,
+  onOpenSplit,
   modeOverride,
 }: RelatedTransactionsDrawerProps) {
   const mode: DrawerMode = modeOverride ?? (!!parentTransaction
@@ -87,6 +97,14 @@ export function RelatedTransactionsDrawer({
 
   const netAmount = transferGroup.reduce((sum, t) => sum + t.amount, 0);
   const { data: categories = [] } = useCategories();
+  const queryClient = useQueryClient();
+
+  const hasLiveOriginal = splitRows.some(t => !t.is_split);
+  const removeSplitWarning = !isSplitFetched
+    ? "This will remove all split parts and bring back the original transaction."
+    : hasLiveOriginal
+      ? "This will remove all split parts and restore the original transaction. This cannot be undone."
+      : "The original was deleted. Removing the split restores it and removes all split parts. If the original was not kept at all, the split cannot be removed and nothing changes.";
 
   const getCategoryColor = (categoryName: string, fallbackIndex: number): string => {
     const cat = categories.find(
@@ -115,11 +133,12 @@ export function RelatedTransactionsDrawer({
   const handleUngroup = async () => {
     try {
       if (mode === "split") {
-        if (transaction.transaction_group_id) {
-          await apiClient.ungroupSplit(transaction.transaction_group_id);
-          toast.success("Split removed. Original transaction restored.");
+        if (transaction.split_id) {
+          const response = await apiClient.ungroupSplit(transaction.split_id);
+          toast.success(response.message);
           onClose();
-          window.location.reload();
+          // Not a page reload, which would drop the toast
+          invalidateTransactionLists(queryClient);
         }
       } else if (mode === "groupedExpense") {
         onUngroup();
@@ -128,17 +147,8 @@ export function RelatedTransactionsDrawer({
         onUngroup();
         onClose();
       }
-    } catch {
-      toast.error(mode === "split" ? "Failed to remove split" : mode === "groupedExpense" ? "Failed to ungroup expense" : "Failed to ungroup transfer");
-    }
-  };
-
-  const handleRemoveFromGroup = async (transactionId: string) => {
-    try {
-      onRemoveFromGroup(transactionId);
-      toast.success("Transaction removed from transfer group");
-    } catch {
-      toast.error("Failed to remove from group");
+    } catch (error) {
+      toast.error(errorText(error, mode === "split" ? "Failed to remove split" : mode === "groupedExpense" ? "Failed to ungroup expense" : "Failed to ungroup transfer"));
     }
   };
 
@@ -187,6 +197,18 @@ export function RelatedTransactionsDrawer({
       {sub && <div className="text-xs text-muted-foreground">{sub}</div>}
     </div>
   );
+
+  const PartOf = ({ t }: { t: Transaction }) =>
+    t.split_parent && onOpenSplit ? (
+      <button
+        type="button"
+        onClick={() => onOpenSplit(t)}
+        className="block text-left text-xs text-sky-300 hover:underline"
+        title="View split"
+      >
+        Part of {t.split_parent.description}, {formatCurrency(t.split_parent.amount)}
+      </button>
+    ) : null;
 
   const SectionLabel = ({ children, className }: { children: React.ReactNode; className?: string }) => (
     <div className={cn("text-xs font-medium text-muted-foreground uppercase tracking-wide", className)}>
@@ -271,7 +293,7 @@ export function RelatedTransactionsDrawer({
       <div className="space-y-4">
         <p className="text-xs text-muted-foreground text-center">Combined into a single expense row</p>
         <div className="space-y-2">
-          {members.map((t) => <TxCard key={t.id} t={t} />)}
+          {members.map((t) => <TxCard key={t.id} t={t}><PartOf t={t} /></TxCard>)}
         </div>
         <NetAmount amount={groupNet} label="Net Amount" />
       </div>
@@ -294,9 +316,10 @@ export function RelatedTransactionsDrawer({
                 </div>
               )}
               <TxCard t={t}>
+                <PartOf t={t} />
                 {t.id !== transaction.id && (
                   <div className="pt-2 mt-2 border-t border-border">
-                    <Button variant="ghost" size="sm" onClick={() => handleRemoveFromGroup(t.id)} className="w-full text-muted-foreground hover:text-destructive h-7">
+                    <Button variant="ghost" size="sm" onClick={() => onRemoveFromGroup(t.id)} className="w-full text-muted-foreground hover:text-destructive h-7">
                       <Trash2 className="h-3 w-3 mr-2" />
                       Remove from group
                     </Button>
@@ -341,19 +364,23 @@ export function RelatedTransactionsDrawer({
   };
 
   const renderSplitMode = () => {
-    if (transferGroup.length === 0) return null;
+    if (splitRows.length === 0) return null;
 
-    const parentTx = transferGroup.find(t => t.is_split === false);
-    const childTxs = transferGroup.filter(t => t.is_split === true);
-    const childrenTotal = childTxs.reduce((sum, t) => {
-      return sum + Math.abs(t.is_shared && t.split_share_amount != null ? t.split_share_amount : t.amount);
-    }, 0);
+    const parentTx = splitRows.find(t => !t.is_split);
+    const childTxs = splitRows.filter(t => t.is_split);
+    // Pieces add up by their full amounts; sharing a piece does not change them
+    const childrenTotal = childTxs.reduce((sum, t) => sum + Math.abs(t.amount), 0);
     const parentAmount = parentTx ? Math.abs(parentTx.amount) : 0;
-    const parentComparableAmount =
-      parentTx?.is_shared && parentTx?.split_share_amount != null
+    // Rows shared before being split had only the user's share divided up
+    const parentShare =
+      parentTx?.is_shared && parentTx.split_share_amount != null
         ? Math.abs(parentTx.split_share_amount)
-        : parentAmount;
-    const isBalanced = Math.abs(childrenTotal - parentComparableAmount) < 0.01;
+        : null;
+    const splitTheShare = parentShare !== null && Math.abs(childrenTotal - parentShare) < 0.01;
+    const parentComparableAmount = splitTheShare ? parentShare : parentAmount;
+    // The original may have been deleted, leaving nothing to check against
+    const isBalanced = !parentTx || Math.abs(childrenTotal - parentComparableAmount) < 0.01;
+    const barTotal = parentTx ? parentComparableAmount : childrenTotal;
 
     return (
       <div className="space-y-4">
@@ -401,15 +428,7 @@ export function RelatedTransactionsDrawer({
             <div className="relative h-2 rounded-full overflow-hidden bg-muted/40">
               <div className="absolute inset-0 flex">
                 {childTxs.map((t, i) => {
-                  const amt = Math.abs(
-                    t.is_shared && t.split_share_amount != null
-                      ? t.split_share_amount
-                      : t.amount
-                  );
-                  const pct =
-                    parentComparableAmount > 0
-                      ? Math.min(100, (amt / parentComparableAmount) * 100)
-                      : 0;
+                  const pct = barTotal > 0 ? Math.min(100, (Math.abs(t.amount) / barTotal) * 100) : 0;
                   return (
                     <div
                       key={t.id}
@@ -428,9 +447,7 @@ export function RelatedTransactionsDrawer({
             {/* Legend */}
             <div className="flex flex-wrap gap-x-4 gap-y-1">
               {childTxs.map((t, i) => {
-                const amt = Math.abs(
-                  t.is_shared && t.split_share_amount != null ? t.split_share_amount : t.amount
-                );
+                const amt = Math.abs(t.amount);
                 return (
                   <div key={t.id} className="flex items-center gap-1.5 text-xs">
                     <div
@@ -456,9 +473,7 @@ export function RelatedTransactionsDrawer({
             <SectionLabel>Split Parts ({childTxs.length})</SectionLabel>
             <div className="space-y-2">
               {childTxs.map((t, i) => {
-                const amt = Math.abs(
-                  t.is_shared && t.split_share_amount != null ? t.split_share_amount : t.amount
-                );
+                const amt = Math.abs(t.amount);
                 return (
                   <div
                     key={t.id}
@@ -491,6 +506,17 @@ export function RelatedTransactionsDrawer({
                           {t.notes}
                         </div>
                       )}
+                      {t.group_label && (
+                        <div className="flex items-center gap-1 text-xs text-teal-300 mt-1">
+                          <Layers className="h-3 w-3 flex-shrink-0" />
+                          <span className="truncate">In {t.group_label}</span>
+                        </div>
+                      )}
+                      {t.is_shared && t.split_share_amount != null && Math.abs(t.split_share_amount) !== amt && (
+                        <div className="text-xs text-muted-foreground mt-1">
+                          Your share {formatCurrency(Math.abs(t.split_share_amount))}
+                        </div>
+                      )}
                     </div>
                     <div className="text-sm font-mono font-semibold text-foreground/80 flex-shrink-0">
                       {formatCurrency(amt)}
@@ -503,7 +529,7 @@ export function RelatedTransactionsDrawer({
         )}
 
         {/* Balance indicator */}
-        <div className="flex items-center justify-center gap-1.5 text-xs">
+        {parentTx && <div className="flex items-center justify-center gap-1.5 text-xs">
           {isBalanced ? (
             <>
               <Check className="h-3.5 w-3.5 text-emerald-400" />
@@ -520,7 +546,7 @@ export function RelatedTransactionsDrawer({
               </span>
             </>
           )}
-        </div>
+        </div>}
       </div>
     );
   };
@@ -587,7 +613,7 @@ export function RelatedTransactionsDrawer({
             <AlertDialogContent>
               <AlertDialogTitle>Remove split?</AlertDialogTitle>
               <AlertDialogDescription>
-                This will remove all split parts and restore the original transaction. This cannot be undone.
+                {removeSplitWarning}
               </AlertDialogDescription>
               <AlertDialogFooter>
                 <AlertDialogCancel>Cancel</AlertDialogCancel>

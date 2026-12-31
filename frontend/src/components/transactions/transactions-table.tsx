@@ -25,7 +25,7 @@ import { useCategories } from "@/hooks/use-categories";
 import { Transaction, TransactionFilters, TransactionSort, SplitBreakdown } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
-import { apiClient } from "@/lib/api/client";
+import { apiClient, errorText, failedCount } from "@/lib/api/client";
 import {
   ArrowUpDown,
   CheckSquare,
@@ -49,87 +49,76 @@ import { EmailLinksDrawer } from "./email-links-drawer";
 import { DeleteConfirmationDialog } from "./delete-confirmation-dialog";
 import { PdfViewer } from "./pdf-viewer";
 import { formatCurrency } from "@/lib/format-utils";
+import { isSplitPiece, shareReviewMessage, splitRefusal } from "@/lib/transaction-rules";
 
 // Wrapper component to fetch missing related transactions
 function RelatedTransactionsDrawerWithFetch({
   transaction,
   allTransactions,
-  allTransactionsUnfiltered,
   isOpen,
   onClose,
   onUnlink,
   onUnlinkChild,
   onUngroup,
   onRemoveFromGroup,
+  onOpenSplit,
   drawerVariant = null,
 }: {
   transaction: Transaction;
   allTransactions: Transaction[];
-  allTransactionsUnfiltered: Transaction[];
   isOpen: boolean;
   onClose: () => void;
   onUnlink: () => void;
   onUnlinkChild?: (childId: string) => void;
   onUngroup: () => void;
   onRemoveFromGroup: (transactionId: string) => void;
+  onOpenSplit: (transaction: Transaction) => void;
   drawerVariant?: "split" | "transfer" | "groupedExpense" | null;
 }) {
-  const [fetchedGroup, setFetchedGroup] = useState<Transaction[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
+  const [related, setRelated] = useState<{ group: Transaction[]; split: Transaction[] } | null>(null);
 
-  // Find group in loaded data
-  const groupInLoaded = transaction.transaction_group_id
-    ? allTransactionsUnfiltered.filter(t => t.transaction_group_id === transaction.transaction_group_id)
+  // What the loaded pages hold; hidden rows are missing until the fetch returns
+  const groupInLoaded = transaction.group_id
+    ? allTransactions.filter(t => t.group_id === transaction.group_id)
+    : [];
+  const splitInLoaded = transaction.split_id
+    ? allTransactions.filter(t => t.split_id === transaction.split_id)
     : [];
 
   // Fetch missing related transactions when drawer opens
   useEffect(() => {
     if (!isOpen) {
-      setFetchedGroup([]);
+      setRelated(null);
       return;
     }
 
     const fetchRelatedTransactions = async () => {
-      setIsLoading(true);
       try {
-        const relatedResponse = await apiClient.getRelatedTransactions(transaction.id);
-        if (relatedResponse.data?.group && relatedResponse.data.group.length > 0) {
-          setFetchedGroup(relatedResponse.data.group);
-        } else if (transaction.transaction_group_id) {
-          try {
-            const groupResponse = await apiClient.getGroupTransactions(transaction.id);
-            if (groupResponse.data && groupResponse.data.length > 0) {
-              setFetchedGroup(groupResponse.data);
-            }
-          } catch {
-            // Silently ignore group fetch failures
-          }
-        }
+        const response = await apiClient.getRelatedTransactions(transaction.id);
+        setRelated({ group: response.data.group, split: response.data.split });
       } catch {
-        // Silently ignore related transaction fetch failures
-      } finally {
-        setIsLoading(false);
+        // Keep showing what is loaded
       }
     };
 
     fetchRelatedTransactions();
-  }, [isOpen, transaction.id, transaction.transaction_group_id, groupInLoaded.length]);
-
-  // Prefer fetched group (from API) so split parent and all members are included; fall back to loaded only when fetch hasn't returned yet
-  const transferGroup = fetchedGroup.length > 0 ? fetchedGroup : groupInLoaded;
+  }, [isOpen, transaction.id, transaction.group_id, transaction.split_id, groupInLoaded.length, splitInLoaded.length]);
 
   return (
     <RelatedTransactionsDrawer
       transaction={transaction}
       parentTransaction={undefined}
       childTransactions={[]}
-      transferGroup={transferGroup}
+      transferGroup={related?.group ?? groupInLoaded}
+      splitRows={related?.split ?? splitInLoaded}
+      isSplitFetched={related !== null}
       isOpen={isOpen}
       onClose={onClose}
       onUnlink={onUnlink}
       onUnlinkChild={onUnlinkChild}
       onUngroup={onUngroup}
       onRemoveFromGroup={onRemoveFromGroup}
+      onOpenSplit={onOpenSplit}
       modeOverride={drawerVariant ?? undefined}
     />
   );
@@ -241,41 +230,40 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
   } = useInfiniteTransactions(filters, sort);
 
 
-  // Flatten all transactions from all pages (unfiltered - includes parent transactions)
-  const allTransactionsUnfiltered = useMemo(() => {
+  // Flatten all transactions from all pages
+  const allTransactions = useMemo(() => {
     return data?.pages.flatMap(page => page.data) || [];
   }, [data]);
 
-  // Pre-compute set of split-parent IDs in O(n) instead of O(n²) filter.
-  // Transfer groups should NOT be excluded (they all have is_split=false but no split children).
-  const splitParentIds = useMemo(() => {
-    // Collect all group IDs that have at least one split child (is_split=true)
-    const groupIdsWithSplitChildren = new Set<string>();
-    for (const t of allTransactionsUnfiltered) {
-      if (t.transaction_group_id && t.is_split === true) {
-        groupIdsWithSplitChildren.add(t.transaction_group_id);
-      }
+  // Say once that a change left a shared group row to be reviewed. Rows seen for
+  // the first time are not announced: nothing just happened to them.
+  const shareReviewSeenRef = useRef(new Map<string, string | null>());
+  useEffect(() => {
+    const seen = shareReviewSeenRef.current;
+    for (const transaction of allTransactions) {
+      if (!transaction.is_grouped_expense) continue;
+      const message = shareReviewMessage(transaction);
+      const state = message && `${transaction.amount} ${transaction.direction} ${message}`;
+      const previous = seen.get(transaction.id);
+      seen.set(transaction.id, state);
+      if (!message || previous === undefined || previous === state) continue;
+      toast.warning(message, {
+        id: `share-review-${transaction.id}`,
+        description: transaction.description,
+        action: {
+          label: "Review",
+          onClick: () => {
+            setSelectedTransactionForSplit(transaction);
+            setIsSplitEditorOpen(true);
+          },
+        },
+      });
     }
-    // Collect IDs of the non-split parent rows in those groups
-    const ids = new Set<string>();
-    for (const t of allTransactionsUnfiltered) {
-      if (t.transaction_group_id && t.is_split === false && groupIdsWithSplitChildren.has(t.transaction_group_id)) {
-        ids.add(t.id);
-      }
-    }
-    return ids;
-  }, [allTransactionsUnfiltered]);
-
-  // Filter out parent transactions in split groups - we only want to show the split parts
-  const allTransactions = useMemo(() => {
-    if (splitParentIds.size === 0) return allTransactionsUnfiltered;
-    return allTransactionsUnfiltered.filter(t => !splitParentIds.has(t.id));
-  }, [allTransactionsUnfiltered, splitParentIds]);
+  }, [allTransactions]);
 
   // Stable refs so column callbacks always read latest values without
   // triggering a columns useMemo rebuild on every data update.
   const allTransactionsRef = useRef(allTransactions);
-  const allTransactionsUnfilteredRef = useRef(allTransactionsUnfiltered);
   const allTagsRef = useRef(allTags);
   const allCategoriesRef = useRef(allCategories);
   const onUpdateTransactionRef = useRef((params: { id: string; updates: Partial<Transaction> }) =>
@@ -289,7 +277,6 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
   const groupMembersRef = useRef(groupMembers);
 
   useLayoutEffect(() => { allTransactionsRef.current = allTransactions; }, [allTransactions]);
-  useLayoutEffect(() => { allTransactionsUnfilteredRef.current = allTransactionsUnfiltered; }, [allTransactionsUnfiltered]);
   useLayoutEffect(() => { allTagsRef.current = allTags; }, [allTags]);
   useLayoutEffect(() => { allCategoriesRef.current = allCategories; }, [allCategories]);
   useLayoutEffect(() => {
@@ -340,7 +327,7 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
     // Disable only if one of the selected rows is the collapsed grouped-expense row (the summary).
     // Individuals in a group (including orphaned groups with no collapsed row) are allowed — backend will assign a new group.
     const hasCollapsedGroupRow = selectedTransactions.some(t =>
-      t.transaction_group_id && !t.is_split && t.is_grouped_expense
+      t.group_id && t.is_grouped_expense
     );
     return !hasCollapsedGroupRow;
   }, [selectedTransactions]);
@@ -381,7 +368,7 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
   };
 
   const toggleGroupExpense = useCallback(async (transaction: Transaction) => {
-    const groupId = transaction.transaction_group_id;
+    const groupId = transaction.group_id;
     if (!groupId) return;
 
     const isExpanded = expandedGroupedExpensesRef.current.has(groupId);
@@ -411,26 +398,32 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
   }, []);
 
   const handleUngroupExpense = async (transaction: Transaction) => {
-    if (!transaction.transaction_group_id) return;
+    if (!transaction.group_id) return;
 
     try {
-      await apiClient.ungroupExpense(transaction.transaction_group_id);
+      await apiClient.ungroupExpense(transaction.group_id);
       toast.success("Expense ungrouped successfully");
       
       // Clear from expanded state and group members cache
       const newExpanded = new Set(expandedGroupedExpenses);
-      newExpanded.delete(transaction.transaction_group_id);
+      newExpanded.delete(transaction.group_id);
       setExpandedGroupedExpenses(newExpanded);
       
       const newGroupMembers = new Map(groupMembers);
-      newGroupMembers.delete(transaction.transaction_group_id);
+      newGroupMembers.delete(transaction.group_id);
       setGroupMembers(newGroupMembers);
       
       // Refetch in place (not removeQueries) so the table stays mounted and keeps its scroll position
       invalidateTransactionLists(queryClient);
-    } catch {
-      toast.error("Failed to ungroup expense");
+    } catch (error) {
+      toast.error(errorText(error, "Failed to ungroup expense"));
     }
+  };
+
+  const openSplitView = (transaction: Transaction) => {
+    setDrawerTransaction(transaction);
+    setDrawerVariant("split");
+    setIsDrawerOpen(true);
   };
 
   const handleBulkSwapDirection = async () => {
@@ -442,6 +435,7 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
       );
 
       await Promise.all(updatePromises);
+      invalidateTransactionLists(queryClient);
 
       toast.success(`Swapped direction for ${selectedTransactions.length} transactions`, {
         action: {
@@ -454,6 +448,7 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
               })
             );
             await Promise.all(undoPromises);
+            invalidateTransactionLists(queryClient);
           },
         },
       });
@@ -507,7 +502,7 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
         setIsSplitEditorOpen(true);
         break;
       case 1: // Group expense - sidebar if already grouped, else modal
-        if (transaction.transaction_group_id && !transaction.is_split) {
+        if (transaction.group_id) {
           setDrawerTransaction(transaction);
           setDrawerVariant("groupedExpense");
           setIsDrawerOpen(true);
@@ -516,16 +511,20 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
           setIsGroupExpenseSearchModalOpen(true);
         }
         break;
-      case 2: // Split button
-        const isSplitGroup = !!transaction.transaction_group_id && transaction.is_split;
-        if (isSplitGroup) {
+      case 2: { // Split button
+        const refusal = splitRefusal(transaction);
+        if (isSplitPiece(transaction)) {
           setDrawerTransaction(transaction);
+          setDrawerVariant("split");
           setIsDrawerOpen(true);
+        } else if (refusal) {
+          toast.error(refusal);
         } else {
           setSelectedTransactionForSplitting(transaction);
           setIsSplitTransactionModalOpen(true);
         }
         break;
+      }
       case 3: // Links button
         setEmailLinksTransaction(transaction);
         setIsEmailLinksDrawerOpen(true);
@@ -614,7 +613,6 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
         allTagsRef,
         allCategoriesRef,
         allTransactionsRef,
-        allTransactionsUnfilteredRef,
         editingCategoryForTransactionRef,
         expandedGroupedExpenses,
         editableColumns,
@@ -1046,11 +1044,11 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
                   if (!row) return null;
                   const isFocusedRow = isKeyboardNavigationMode && focusedRowIndex === rowIndex;
                   const isGroupedExpense = row.original.is_grouped_expense;
-                  const isExpanded = row.original.transaction_group_id
-                    ? expandedGroupedExpenses.has(row.original.transaction_group_id)
+                  const isExpanded = row.original.group_id
+                    ? expandedGroupedExpenses.has(row.original.group_id)
                     : false;
-                  const members = row.original.transaction_group_id
-                    ? groupMembers.get(row.original.transaction_group_id) || []
+                  const members = row.original.group_id
+                    ? groupMembers.get(row.original.group_id) || []
                     : [];
 
                   const { rowDate, showDateHeader } = rowMeta[rowIndex];
@@ -1124,6 +1122,16 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
                           <div className="text-sm truncate">{member.description}</div>
                           {member.notes && (
                             <div className="text-xs text-muted-foreground truncate">{member.notes}</div>
+                          )}
+                          {member.split_parent && (
+                            <button
+                              type="button"
+                              onClick={() => openSplitView(member)}
+                              className="block max-w-full truncate text-left text-xs text-sky-300 hover:underline"
+                              title="View split"
+                            >
+                              Part of {member.split_parent.description}, {formatCurrency(member.split_parent.amount)}
+                            </button>
                           )}
                         </td>
                         <td className="px-3 py-2 text-sm">
@@ -1248,8 +1256,8 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
               });
               setIsSplitEditorOpen(false);
               setSelectedTransactionForSplit(null);
-            } catch {
-              toast.error("Failed to save split breakdown");
+            } catch (error) {
+              toast.error(errorText(error, "Failed to save split breakdown"));
             }
           }}
           onClearSplit={async () => {
@@ -1257,8 +1265,8 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
               await clearTransactionSplit.mutateAsync(selectedTransactionForSplit.id);
               setIsSplitEditorOpen(false);
               setSelectedTransactionForSplit(null);
-            } catch {
-              toast.error("Failed to clear split");
+            } catch (error) {
+              toast.error(errorText(error, "Failed to clear split"));
             }
           }}
         />
@@ -1293,11 +1301,8 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
         <GroupTransferModal
           transaction={groupTransferModalTransaction}
           transferGroup={
-            groupTransferModalTransaction.transaction_group_id
-              ? allTransactions.filter(t =>
-                t.transaction_group_id === groupTransferModalTransaction.transaction_group_id &&
-                !t.is_split
-              )
+            groupTransferModalTransaction.group_id
+              ? allTransactions.filter(t => t.group_id === groupTransferModalTransaction.group_id)
               : []
           }
           allTransactions={allTransactions}
@@ -1306,49 +1311,51 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
           onGroup={async (transactionIds) => {
             try {
               await apiClient.groupTransfer(transactionIds);
+              // Rows taken from a grouped expense change its total
+              invalidateTransactionLists(queryClient);
               toast.success(`Grouped ${transactionIds.length} transactions as a transfer`);
               setGroupTransferModalTransaction(null);
-            } catch {
-              toast.error("Failed to group transfer");
+            } catch (error) {
+              toast.error(errorText(error, "Failed to group transfer"));
             }
           }}
           onUngroup={async () => {
             try {
               await updateTransaction.mutateAsync({
                 id: groupTransferModalTransaction.id,
-                updates: { transaction_group_id: undefined },
+                updates: { group_id: null },
               });
               toast.success("Transfer ungrouped successfully");
               setGroupTransferModalTransaction(null);
-            } catch {
-              toast.error("Failed to ungroup transfer");
+            } catch (error) {
+              toast.error(errorText(error, "Failed to ungroup transfer"));
             }
           }}
           onAddToGroup={async (transactionIds) => {
             try {
-              const targetGroupId = groupTransferModalTransaction.transaction_group_id;
+              const targetGroupId = groupTransferModalTransaction.group_id;
               const updatePromises = transactionIds.map(id =>
                 updateTransaction.mutateAsync({
                   id,
-                  updates: { transaction_group_id: targetGroupId },
+                  updates: { group_id: targetGroupId },
                 })
               );
               await Promise.all(updatePromises);
               toast.success(`Added ${transactionIds.length} transactions to transfer group`);
               setGroupTransferModalTransaction(null);
-            } catch {
-              toast.error("Failed to add to transfer group");
+            } catch (error) {
+              toast.error(errorText(error, "Failed to add to transfer group"));
             }
           }}
           onRemoveFromGroup={async (transactionId) => {
             try {
               await updateTransaction.mutateAsync({
                 id: transactionId,
-                updates: { transaction_group_id: undefined },
+                updates: { group_id: null },
               });
               toast.success("Transaction removed from transfer group");
-            } catch {
-              toast.error("Failed to remove from transfer group");
+            } catch (error) {
+              toast.error(errorText(error, "Failed to remove from transfer group"));
             }
           }}
         />
@@ -1369,12 +1376,12 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
         }}
         initialTransaction={groupExpenseFromTransaction}
         existingGroupMembers={
-          groupExpenseFromTransaction?.transaction_group_id
-            ? (groupMembers.get(groupExpenseFromTransaction.transaction_group_id) ?? undefined)
+          groupExpenseFromTransaction?.group_id
+            ? (groupMembers.get(groupExpenseFromTransaction.group_id) ?? undefined)
             : undefined
         }
-        onUngroup={async (transactionGroupId) => {
-          await handleUngroupExpense({ transaction_group_id: transactionGroupId } as Transaction);
+        onUngroup={async (groupId) => {
+          await handleUngroupExpense({ group_id: groupId } as Transaction);
           setIsGroupExpenseSearchModalOpen(false);
           setGroupExpenseFromTransaction(null);
         }}
@@ -1392,9 +1399,10 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
       {/* Related Transactions Drawer - Rendered at table level to persist across re-renders */}
       {drawerTransaction && (
         <RelatedTransactionsDrawerWithFetch
+          key={drawerTransaction.id}
           transaction={drawerTransaction}
           allTransactions={allTransactions}
-          allTransactionsUnfiltered={allTransactionsUnfiltered}
+          onOpenSplit={openSplitView}
           isOpen={isDrawerOpen}
           onClose={() => {
             setIsDrawerOpen(false);
@@ -1410,44 +1418,21 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
             // No-op: parent-child refund linking removed
           }}
           onUngroup={async () => {
-            try {
-              if (drawerVariant === "groupedExpense" && drawerTransaction?.transaction_group_id) {
-                await handleUngroupExpense(drawerTransaction);
-                setIsDrawerOpen(false);
-                setDrawerTransaction(null);
-                setDrawerVariant(null);
-                return;
-              }
-              const transferGroupId = drawerTransaction.transaction_group_id;
-              if (transferGroupId) {
-                const groupTransactions = allTransactions.filter(t => t.transaction_group_id === transferGroupId);
-                await Promise.all(
-                  groupTransactions.map(t =>
-                    updateTransaction.mutateAsync({
-                      id: t.id,
-                      updates: { transaction_group_id: null },
-                    })
-                  )
-                );
-                toast.success("Transfer group removed successfully");
-                await new Promise(resolve => setTimeout(resolve, 300));
-              }
-              setIsDrawerOpen(false);
-              setDrawerTransaction(null);
-              setDrawerVariant(null);
-            } catch {
-              toast.error(drawerVariant === "groupedExpense" ? "Failed to ungroup expense" : "Failed to ungroup transfer");
-            }
+            // Clears the whole group, hidden members included
+            await handleUngroupExpense(drawerTransaction);
+            setIsDrawerOpen(false);
+            setDrawerTransaction(null);
+            setDrawerVariant(null);
           }}
           onRemoveFromGroup={async (transactionId) => {
             try {
               await updateTransaction.mutateAsync({
                 id: transactionId,
-                updates: { transaction_group_id: null },
+                updates: { group_id: null },
               });
               toast.success("Transaction removed from group");
-            } catch {
-              toast.error("Failed to remove transaction from group");
+            } catch (error) {
+              toast.error(errorText(error, "Failed to remove transaction from group"));
             }
           }}
           drawerVariant={drawerVariant}
@@ -1509,8 +1494,15 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
             } else {
               // Bulk deletion
               const transactionIds = Array.from(selectedTransactionIds);
-              await bulkDeleteTransactions.mutateAsync(transactionIds);
-              toast.success(`Successfully deleted ${transactionIds.length} transaction${transactionIds.length > 1 ? 's' : ''}`);
+              const response = await bulkDeleteTransactions.mutateAsync(transactionIds);
+              const failed = failedCount(response.data);
+              const deleted = transactionIds.length - failed;
+              if (failed > 0) {
+                toast.error(`${failed} of ${transactionIds.length} transactions could not be changed`);
+              }
+              if (deleted > 0) {
+                toast.success(`Successfully deleted ${deleted} transaction${deleted > 1 ? 's' : ''}`);
+              }
               setSelectedTransactionIds(new Set());
               setIsMultiSelectMode(false);
             }

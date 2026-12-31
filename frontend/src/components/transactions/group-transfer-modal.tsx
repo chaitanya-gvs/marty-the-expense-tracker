@@ -119,7 +119,7 @@ export function GroupTransferModal({
 
   const formatSuggestions = (transactions: Transaction[]): TransactionSuggestion[] => {
     return transactions
-      .filter((t) => t.id !== transaction.id && !t.transaction_group_id)
+      .filter((t) => t.id !== transaction.id && !t.group_id)
       .map((t) => ({
         id: t.id,
         description: t.description,

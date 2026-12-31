@@ -25,6 +25,7 @@ from src.apis.schemas.transactions import (
     TransactionUpdate,
 )
 from src.services.database_manager.operations import CategoryOperations, TagOperations, TransactionOperations
+from src.services.grouping.rules import sharing_refusal
 from src.utils.db_utils import handle_database_operation
 from src.utils.logger import get_logger
 from src.utils.transaction_utils import _calculate_split_share_amount, _convert_db_transaction_to_response
@@ -78,7 +79,8 @@ async def create_transaction(transaction_data: TransactionCreate):
             related_mails=transaction_data.related_mails,
             source_file=transaction_data.source_file,
             raw_data=transaction_data.raw_data,
-            transaction_group_id=transaction_data.transaction_group_id,
+            split_id=transaction_data.split_id,
+            group_id=transaction_data.group_id,
             transaction_source=transaction_data.transaction_source or "manual_entry",
         )
 
@@ -155,6 +157,12 @@ async def bulk_update_transactions(request: BulkTransactionUpdate):
                     if split_breakdown and isinstance(split_breakdown, dict):
                         if "paid_by" in split_breakdown and "paid_by" not in update_data:
                             update_data["paid_by"] = split_breakdown["paid_by"]
+
+                refusal = await sharing_refusal(transaction_id, update_data)
+                if refusal:
+                    logger.info("Refused update for transaction id=%s: %s", transaction_id, refusal)
+                    failed_updates.append(transaction_id)
+                    continue
 
                 # Handle tags separately - remove from update_data to handle via TagOperations
                 tag_names = None
@@ -281,6 +289,10 @@ async def update_transaction(transaction_id: str, updates: TransactionUpdate):
         elif "is_deleted" in update_data and update_data["is_deleted"] is False:
             # If restoring, clear deleted_at
             update_data["deleted_at"] = None
+
+        refusal = await sharing_refusal(transaction_id, update_data)
+        if refusal:
+            raise HTTPException(status_code=400, detail=refusal)
 
         # Auto-calculate split_share_amount if split_breakdown is provided but split_share_amount is not
         # Also extract paid_by from split_breakdown if present

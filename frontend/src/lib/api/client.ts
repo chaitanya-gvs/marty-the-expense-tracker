@@ -24,6 +24,20 @@ export class ApiError extends Error {
   }
 }
 
+/** The server's reason when it refused a request, else `fallback`. */
+export function errorText(error: unknown, fallback: string): string {
+  return error instanceof ApiError && error.status < 500 ? error.message : fallback;
+}
+
+/** A bulk update returns the updated rows, or this when some could not be changed. */
+export type BulkUpdateResult =
+  | Transaction[]
+  | { updated_transactions: Transaction[]; failed_transaction_ids: string[] };
+
+export function failedCount(result: BulkUpdateResult): number {
+  return Array.isArray(result) ? 0 : result.failed_transaction_ids.length;
+}
+
 /**
  * `detail` is a string for a refused business rule and a list of
  * `{loc, msg}` objects when request validation fails.
@@ -303,15 +317,13 @@ class ApiClient {
 
   async getRelatedTransactions(id: string): Promise<ApiResponse<{
     transaction: Transaction;
-    parent: Transaction | null;
-    children: Transaction[];
     group: Transaction[];
+    split: Transaction[];
   }>> {
     return this.request<{
       transaction: Transaction;
-      parent: Transaction | null;
-      children: Transaction[];
       group: Transaction[];
+      split: Transaction[];
     }>(`/transactions/${id}/related`);
   }
 
@@ -404,13 +416,13 @@ class ApiClient {
   }
 
   async ungroupSplit(
-    transactionGroupId: string
-  ): Promise<ApiResponse<Transaction | { deleted_count: number }>> {
-    return this.request<Transaction | { deleted_count: number }>(
+    splitId: string
+  ): Promise<ApiResponse<Transaction>> {
+    return this.request<Transaction>(
       "/transactions/ungroup-split",
       {
         method: "POST",
-        body: JSON.stringify({ transaction_group_id: transactionGroupId }),
+        body: JSON.stringify({ split_id: splitId }),
       }
     );
   }
@@ -423,13 +435,13 @@ class ApiClient {
     collapsed_transaction: Transaction;
     grouped_transactions: Transaction[];
     net_amount: number;
-    transaction_group_id: string;
+    group_id: string;
   }>> {
     return this.request<{
       collapsed_transaction: Transaction;
       grouped_transactions: Transaction[];
       net_amount: number;
-      transaction_group_id: string;
+      group_id: string;
     }>("/transactions/group-expense", {
       method: "POST",
       body: JSON.stringify({
@@ -441,7 +453,7 @@ class ApiClient {
   }
 
   async ungroupExpense(
-    transactionGroupId: string
+    groupId: string
   ): Promise<ApiResponse<{
     restored_transactions: Transaction[];
     deleted_collapsed: boolean;
@@ -451,15 +463,15 @@ class ApiClient {
       deleted_collapsed: boolean;
     }>("/transactions/ungroup-expense", {
       method: "POST",
-      body: JSON.stringify({ transaction_group_id: transactionGroupId }),
+      body: JSON.stringify({ group_id: groupId }),
     });
   }
 
   async bulkUpdateTransactions(
     transactionIds: string[],
     updates: Partial<Transaction>
-  ): Promise<ApiResponse<Transaction[]>> {
-    return this.request<Transaction[]>("/transactions/bulk-update", {
+  ): Promise<ApiResponse<BulkUpdateResult>> {
+    return this.request<BulkUpdateResult>("/transactions/bulk-update", {
       method: "PATCH",
       body: JSON.stringify({
         transaction_ids: transactionIds,

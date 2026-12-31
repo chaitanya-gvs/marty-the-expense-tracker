@@ -100,9 +100,9 @@ export function TransactionDetailsDrawer({
                                         The amount shown is the algebraic sum of all credits (positive) and debits (negative)
                                         in the group.
                                     </p>
-                                    {transaction.transaction_group_id && (
+                                    {transaction.group_id && (
                                         <p className="text-xs text-primary/70 mt-2 font-mono">
-                                            Group ID: {transaction.transaction_group_id.slice(0, 8)}...
+                                            Group ID: {transaction.group_id.slice(0, 8)}...
                                         </p>
                                     )}
 

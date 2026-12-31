@@ -33,6 +33,7 @@ import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { formatCurrency } from "@/lib/format-utils";
 import { TransactionInlineEdit } from "./transaction-inline-edit";
+import { isSplitPiece, splitRefusal, shareReviewMessage } from "@/lib/transaction-rules";
 import { InlineCategoryDropdown } from "./inline-category-dropdown";
 import { InlineTagDropdown } from "./inline-tag-dropdown";
 import { TagPill } from "./tag-pill";
@@ -95,7 +96,6 @@ export interface TransactionColumnCallbacks {
   allTagsRef: RefObject<Tag[]>;
   allCategoriesRef: RefObject<Category[]>;
   allTransactionsRef: RefObject<Transaction[]>;
-  allTransactionsUnfilteredRef: RefObject<Transaction[]>;
   editingCategoryForTransactionRef: RefObject<string | null>;
   expandedGroupedExpenses: Set<string>;
 
@@ -165,7 +165,6 @@ export function buildTransactionColumns(
     allTagsRef,
     allCategoriesRef,
     allTransactionsRef,
-    allTransactionsUnfilteredRef,
     editingCategoryForTransactionRef,
     expandedGroupedExpenses,
     editableColumns,
@@ -401,8 +400,9 @@ export function buildTransactionColumns(
         const description = getValue();
         const fullText = description;
         const isGroupedExpense = row.original.is_grouped_expense;
-        const isExpanded = row.original.transaction_group_id
-          ? expandedGroupedExpenses.has(row.original.transaction_group_id)
+        const shareReview = shareReviewMessage(row.original);
+        const isExpanded = row.original.group_id
+          ? expandedGroupedExpenses.has(row.original.group_id)
           : false;
 
         return (
@@ -450,6 +450,20 @@ export function buildTransactionColumns(
                     </button>
                   )}
                 </div>
+                {shareReview && (
+                  <button
+                    type="button"
+                    className="block max-w-full truncate text-xs text-amber-500 hover:underline"
+                    title={shareReview}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedTransactionForSplit(row.original);
+                      setIsSplitEditorOpen(true);
+                    }}
+                  >
+                    {shareReview}
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -913,22 +927,19 @@ export function buildTransactionColumns(
       cell: ({ row }) => {
         const transaction = row.original;
 
-        const transactionGroup = transaction.transaction_group_id
-          ? allTransactionsUnfilteredRef.current!.filter(
-              (t) => t.transaction_group_id === transaction.transaction_group_id
-            )
+        const isSplitGroup = isSplitPiece(transaction);
+        const splitRows = isSplitGroup
+          ? allTransactionsRef.current!.filter((t) => t.split_id === transaction.split_id)
           : [];
-
-        const isSplitGroup =
-          !!transaction.transaction_group_id &&
-          (transaction.is_split === true || transactionGroup.some((t) => t.is_split === true));
+        // A piece's button shows its split, so only other rows can be refused one
+        const refusal = isSplitGroup ? null : splitRefusal(transaction);
 
         const handleSplitClick = (e: React.MouseEvent) => {
           e.stopPropagation();
           e.preventDefault();
 
           if (isSplitGroup) {
-            setDrawerVariant(null);
+            setDrawerVariant("split");
             setDrawerTransaction(transaction);
             setIsDrawerOpen(true);
           }
@@ -936,7 +947,7 @@ export function buildTransactionColumns(
 
         const handleSplitGroupHover = () => {
           if (isSplitGroup) {
-            handleHighlightTransactions(transactionGroup.map((t) => t.id));
+            handleHighlightTransactions(splitRows.map((t) => t.id));
           }
         };
 
@@ -947,7 +958,7 @@ export function buildTransactionColumns(
 
         // Derive active states for each badge
         const isSharedActive = !!transaction.is_shared;
-        const isGroupActive = !!(transaction.transaction_group_id && !transaction.is_split);
+        const isGroupActive = !!transaction.group_id;
         const isSplitActive = isSplitGroup;
         const isRecurringActive = transaction.is_recurring === true;
         const isEmailActive = !!(transaction.related_mails && transaction.related_mails.length > 0);
@@ -1014,7 +1025,7 @@ export function buildTransactionColumns(
                 )}
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (transaction.transaction_group_id && !transaction.is_split) {
+                  if (transaction.group_id) {
                     setDrawerTransaction(transaction);
                     setDrawerVariant("groupedExpense");
                     setIsDrawerOpen(true);
@@ -1023,7 +1034,7 @@ export function buildTransactionColumns(
                     setIsGroupExpenseSearchModalOpen(true);
                   }
                 }}
-                title={transaction.transaction_group_id ? "View group in sidebar" : "Group this transaction with others (search to add more)"}
+                title={transaction.group_id ? "View group in sidebar" : "Group this transaction with others (search to add more)"}
               >
                 <Layers className="h-3.5 w-3.5" />
               </Button>
@@ -1039,12 +1050,17 @@ export function buildTransactionColumns(
                   isSplitActive
                     ? "bg-sky-400/15 text-sky-300 hover:bg-sky-400/20 shadow-[0_0_12px_rgba(125,211,252,0.2)]"
                     : "bg-muted/40 text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-                  isFocusedActionsColumn && focusedActionButton === 2 && "ring-2 ring-blue-500 ring-inset"
+                  isFocusedActionsColumn && focusedActionButton === 2 && "ring-2 ring-blue-500 ring-inset",
+                  // Not `disabled`: that drops pointer events and with them the reason's tooltip
+                  refusal && "opacity-50 cursor-not-allowed"
                 )}
+                aria-disabled={!!refusal}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (isSplitGroup) {
                     handleSplitClick(e);
+                  } else if (refusal) {
+                    toast.error(refusal);
                   } else {
                     setSelectedTransactionForSplitting(transaction);
                     setIsSplitTransactionModalOpen(true);
@@ -1052,7 +1068,7 @@ export function buildTransactionColumns(
                 }}
                 onMouseEnter={handleSplitGroupHover}
                 onMouseLeave={handleClearHighlight}
-                title={isSplitActive ? "View split transaction group" : "Split transaction"}
+                title={isSplitActive ? "View split transaction group" : refusal ?? "Split transaction"}
               >
                 <Split className="h-3.5 w-3.5" />
               </Button>

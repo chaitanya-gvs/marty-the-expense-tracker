@@ -163,8 +163,9 @@ Workflow jobs are in-memory (not persisted across restarts). Real-time progress 
 - `related_mails` (ARRAY) — Gmail message IDs
 - `transaction_source` — `statement_extraction` | `email_ingestion` | `manual_entry`
 - `is_deleted` + `deleted_at` — Soft delete (never hard delete from routes)
-- `transaction_group_id` — UUID linking refunds/reversals/transfers to each other
-- `is_grouped_expense` — Groups unrelated transactions into one logical expense
+- `split_id` — UUID linking the pieces of one row that was split
+- `group_id` — UUID linking separate rows put together (grouped expenses, transfers, refunds/reversals). The old `transaction_group_id` is no longer read or written
+- `is_grouped_expense` — Marks a group row: the one summary line of a group that counts in spending
 
 **`accounts`** — Bank/card accounts. `statement_sender` (email) and `statement_password` are used for auto-ingestion. The workflow looks up accounts by sender email to find the password.
 

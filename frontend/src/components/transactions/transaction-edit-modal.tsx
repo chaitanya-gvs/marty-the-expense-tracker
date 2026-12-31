@@ -21,7 +21,7 @@ import { useTags } from "@/hooks/use-tags";
 import { Transaction, Tag } from "@/lib/types";
 import { Save, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { apiClient } from "@/lib/api/client";
+import { apiClient, errorText } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
 import { CategorySelector } from "./category-selector";
 import { MultiTagSelector } from "./multi-tag-selector";
@@ -103,8 +103,8 @@ export function TransactionEditModal({
       }
       toast.success("Transaction updated successfully");
       onClose();
-    } catch {
-      toast.error("Failed to update transaction");
+    } catch (error) {
+      toast.error(errorText(error, "Failed to update transaction"));
     }
   };
 
@@ -321,35 +321,35 @@ export function TransactionEditModal({
                 try {
                   await apiClient.groupTransfer(transactionIds);
                   toast.success(`Grouped ${transactionIds.length} transactions as a transfer`);
-                } catch {
-                  toast.error("Failed to group transfer");
+                } catch (error) {
+                  toast.error(errorText(error, "Failed to group transfer"));
                 }
               }}
               onUngroupTransfer={async (transactionId: string) => {
                 try {
-                  await updateTransaction.mutateAsync({ id: transactionId, updates: { transaction_group_id: undefined } });
+                  await updateTransaction.mutateAsync({ id: transactionId, updates: { group_id: null } });
                   toast.success("Transfer ungrouped successfully");
-                } catch {
-                  toast.error("Failed to ungroup transfer");
+                } catch (error) {
+                  toast.error(errorText(error, "Failed to ungroup transfer"));
                 }
               }}
               onAddToTransferGroup={async (transactionIds: string[]) => {
                 try {
-                  const targetGroupId = transaction.transaction_group_id;
+                  const targetGroupId = transaction.group_id;
                   await Promise.all(transactionIds.map((id: string) =>
-                    updateTransaction.mutateAsync({ id, updates: { transaction_group_id: targetGroupId } })
+                    updateTransaction.mutateAsync({ id, updates: { group_id: targetGroupId } })
                   ));
                   toast.success(`Added ${transactionIds.length} transactions to transfer group`);
-                } catch {
-                  toast.error("Failed to add to transfer group");
+                } catch (error) {
+                  toast.error(errorText(error, "Failed to add to transfer group"));
                 }
               }}
               onRemoveFromTransferGroup={async (transactionId: string) => {
                 try {
-                  await updateTransaction.mutateAsync({ id: transactionId, updates: { transaction_group_id: undefined } });
+                  await updateTransaction.mutateAsync({ id: transactionId, updates: { group_id: null } });
                   toast.success("Transaction removed from transfer group");
-                } catch {
-                  toast.error("Failed to remove from transfer group");
+                } catch (error) {
+                  toast.error(errorText(error, "Failed to remove from transfer group"));
                 }
               }}
             />

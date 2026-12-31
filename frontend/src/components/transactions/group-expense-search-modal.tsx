@@ -30,8 +30,8 @@ interface GroupExpenseSearchModalProps {
   initialTransaction?: Transaction | null;
   /** When set (and initialTransaction is in a group), show existing group members and Ungroup option. */
   existingGroupMembers?: Transaction[];
-  /** Called when user clicks Ungroup; receives the transaction_group_id. */
-  onUngroup?: (transactionGroupId: string) => Promise<void>;
+  /** Called when user clicks Ungroup; receives the group's id. */
+  onUngroup?: (groupId: string) => Promise<void>;
 }
 
 export function GroupExpenseSearchModal({
@@ -51,13 +51,13 @@ export function GroupExpenseSearchModal({
   const [fetchedGroupMembers, setFetchedGroupMembers] = useState<Transaction[]>([]);
   const [loadingGroupMembers, setLoadingGroupMembers] = useState(false);
 
-  const isExistingGroup = !!initialTransaction?.transaction_group_id;
+  const isExistingGroup = !!initialTransaction?.group_id;
   const effectiveGroupMembers =
     (existingGroupMembers?.length ? existingGroupMembers : fetchedGroupMembers) ?? [];
   const isViewExistingGroup = isExistingGroup && (effectiveGroupMembers.length > 0 || loadingGroupMembers);
 
   useEffect(() => {
-    if (!isOpen || !initialTransaction?.transaction_group_id || existingGroupMembers?.length) {
+    if (!isOpen || !initialTransaction?.group_id || existingGroupMembers?.length) {
       if (!isOpen) setFetchedGroupMembers([]);
       return;
     }
@@ -78,7 +78,7 @@ export function GroupExpenseSearchModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, initialTransaction?.id, initialTransaction?.transaction_group_id, existingGroupMembers?.length]);
+  }, [isOpen, initialTransaction?.id, initialTransaction?.group_id, existingGroupMembers?.length]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedQuery(searchQuery.trim()), 300);
@@ -100,7 +100,7 @@ export function GroupExpenseSearchModal({
         if (cancelled || !res.data || !Array.isArray(res.data)) return;
         // Exclude collapsed grouped-expense rows (summary row only)
         let list = res.data.filter(
-          (t) => !(t.transaction_group_id && t.is_grouped_expense)
+          (t) => !(t.group_id && t.is_grouped_expense)
         );
         const excludeIds = new Set<string>();
         if (initialTransaction?.id) excludeIds.add(initialTransaction.id);
@@ -158,10 +158,10 @@ export function GroupExpenseSearchModal({
   };
 
   const handleUngroup = async () => {
-    if (!initialTransaction?.transaction_group_id || !onUngroup) return;
+    if (!initialTransaction?.group_id || !onUngroup) return;
     setUngrouping(true);
     try {
-      await onUngroup(initialTransaction.transaction_group_id);
+      await onUngroup(initialTransaction.group_id);
       onClose();
     } finally {
       setUngrouping(false);

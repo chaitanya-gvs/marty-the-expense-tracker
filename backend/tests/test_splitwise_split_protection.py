@@ -21,7 +21,7 @@ def _incoming(splitwise_id, amount=100.0):
 
 
 def _row(splitwise_id):
-    return SimpleNamespace(id=uuid.uuid4(), reference_number=str(splitwise_id), raw_data=None)
+    return SimpleNamespace(id=uuid.uuid4(), reference_number=str(splitwise_id), raw_data=None, group_id=None)
 
 
 def _run(incoming, existing_rows):

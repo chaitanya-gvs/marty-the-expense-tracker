@@ -38,7 +38,8 @@ class TransactionCreate(BaseModel):
     is_flagged: bool = False
     is_grouped_expense: bool = False
     split_breakdown: Optional[Dict[str, Any]] = None
-    transaction_group_id: Optional[str] = None
+    split_id: Optional[str] = None
+    group_id: Optional[str] = None
     related_mails: List[str] = []
     source_file: Optional[str] = None
     raw_data: Optional[Dict[str, Any]] = None
@@ -66,7 +67,8 @@ class TransactionUpdate(BaseModel):
     is_grouped_expense: Optional[bool] = None
     split_breakdown: Optional[Dict[str, Any]] = None
     paid_by: Optional[str] = None
-    transaction_group_id: Optional[str] = None
+    split_id: Optional[str] = None
+    group_id: Optional[str] = None
     related_mails: Optional[List[str]] = None
     source_file: Optional[str] = None
     raw_data: Optional[Dict[str, Any]] = None
@@ -79,6 +81,14 @@ class BulkTransactionUpdate(BaseModel):
 
     transaction_ids: List[str] = Field(..., min_length=1, description="List of transaction IDs to update")
     updates: TransactionUpdate = Field(..., description="Updates to apply to all selected transactions")
+
+
+class SplitParent(BaseModel):
+    """The row a split piece was split from."""
+
+    id: str
+    description: str
+    amount: float
 
 
 class TransactionResponse(BaseModel):
@@ -108,7 +118,10 @@ class TransactionResponse(BaseModel):
     recurrence_period: Optional[str] = None
     split_breakdown: Optional[Dict[str, Any]] = None
     paid_by: Optional[str] = None
-    transaction_group_id: Optional[str] = None
+    split_id: Optional[str] = None
+    group_id: Optional[str] = None
+    split_parent: Optional[SplitParent] = None  # only on group members that are split pieces
+    group_label: Optional[str] = None  # only on split members that are grouped
     related_mails: List[str] = []
     source_file: Optional[str] = None
     raw_data: Optional[Dict[str, Any]] = None
@@ -172,13 +185,13 @@ class GroupExpenseRequest(BaseModel):
 class UngroupExpenseRequest(BaseModel):
     """Request model for ungrouping expense transactions."""
 
-    transaction_group_id: str
+    group_id: str
 
 
 class UngroupSplitRequest(BaseModel):
     """Request model for ungrouping split transactions."""
 
-    transaction_group_id: str
+    split_id: str
 
 
 class SplitTransactionPart(BaseModel):

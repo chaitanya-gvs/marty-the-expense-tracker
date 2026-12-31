@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import text
 
 from src.services.database_manager.connection import get_session_factory
+from src.services.grouping.rules import spending_sql
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -169,7 +170,7 @@ class BudgetOperations:
         async with session_factory() as session:
 
             # ── Recurring gaps ──────────────────────────────────────────────────
-            recurring_rows = (await session.execute(text("""
+            recurring_rows = (await session.execute(text(f"""
                 WITH latest_per_key AS (
                     SELECT DISTINCT ON (t.category_id,
                                         COALESCE(t.recurring_key, t.user_description, t.description))
@@ -179,9 +180,7 @@ class BudgetOperations:
                     WHERE t.is_recurring = true
                       AND t.is_deleted = false
                       AND t.direction = 'debit'
-                      AND (t.transaction_group_id IS NULL
-                           OR t.is_split = true
-                           OR t.is_grouped_expense = true)
+                      AND {spending_sql('t')}
                     ORDER BY t.category_id,
                              COALESCE(t.recurring_key, t.user_description, t.description),
                              t.transaction_date DESC
@@ -202,16 +201,14 @@ class BudgetOperations:
                 WHERE t.is_recurring = true
                   AND t.is_deleted = false
                   AND t.direction = 'debit'
-                  AND (t.transaction_group_id IS NULL
-                       OR t.is_split = true
-                       OR t.is_grouped_expense = true)
+                  AND {spending_sql('t')}
                   AND NOT EXISTS (SELECT 1 FROM budgets b WHERE b.category_id = t.category_id)
                 GROUP BY c.id, c.name
                 ORDER BY c.name
             """))).mappings().all()
 
             # ── Variable gaps ───────────────────────────────────────────────────
-            variable_rows = (await session.execute(text("""
+            variable_rows = (await session.execute(text(f"""
                 SELECT c.id::text AS id,
                        c.name,
                        COALESCE(SUM(COALESCE(t.split_share_amount, t.amount)), 0)
@@ -223,9 +220,7 @@ class BudgetOperations:
                   AND t.is_deleted = false
                   AND t.direction = 'debit'
                   AND t.transaction_date BETWEEN :period_start AND :period_end
-                  AND (t.transaction_group_id IS NULL
-                       OR t.is_split = true
-                       OR t.is_grouped_expense = true)
+                  AND {spending_sql('t')}
                   AND NOT EXISTS (SELECT 1 FROM budgets b WHERE b.category_id = t.category_id)
                   AND NOT EXISTS (
                       SELECT 1 FROM transactions t2

@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { formatCurrency, formatDate } from "@/lib/format-utils";
 import { Transaction } from "@/lib/types";
-import { apiClient } from "@/lib/api/client";
+import { apiClient, errorText } from "@/lib/api/client";
 import { toast } from "sonner";
 import { Trash2, X, ArrowRight } from "lucide-react";
 
@@ -32,7 +32,7 @@ export function TransferPopover({
   onAddToGroup,
   onRemoveFromGroup,
 }: TransferPopoverProps) {
-  const isGrouped = !!transaction.transaction_group_id && transferGroup.length > 0;
+  const isGrouped = !!transaction.group_id && transferGroup.length > 0;
 
   const handleCreateGroup = async (suggestionIds: string[]) => {
     try {
@@ -46,16 +46,16 @@ export function TransferPopover({
           onClick: () => handleUngroup(),
         },
       });
-    } catch {
-      toast.error("Failed to create transfer group");
+    } catch (error) {
+      toast.error(errorText(error, "Failed to create transfer group"));
     }
   };
 
   const handleUngroup = async () => {
     try {
-      // Update all transactions in the group to remove transaction_group_id
+      // Update all transactions in the group to clear group_id
       const updatePromises = transferGroup.map(t =>
-        apiClient.updateTransaction(t.id, { transaction_group_id: undefined })
+        apiClient.updateTransaction(t.id, { group_id: null })
       );
       await Promise.all(updatePromises);
       onUngroup();
@@ -66,14 +66,14 @@ export function TransferPopover({
           onClick: () => handleCreateGroup(transferGroup.filter(t => t.id !== transaction.id).map(t => t.id)),
         },
       });
-    } catch {
-      toast.error("Failed to ungroup transfer");
+    } catch (error) {
+      toast.error(errorText(error, "Failed to ungroup transfer"));
     }
   };
 
   const handleRemoveFromGroup = async (transactionId: string) => {
     try {
-      await apiClient.updateTransaction(transactionId, { transaction_group_id: undefined });
+      await apiClient.updateTransaction(transactionId, { group_id: null });
       onRemoveFromGroup(transactionId);
       onClose();
       toast.success("Transaction removed from transfer group", {
@@ -82,16 +82,16 @@ export function TransferPopover({
           onClick: () => handleAddToGroup([transactionId]),
         },
       });
-    } catch {
-      toast.error("Failed to remove from group");
+    } catch (error) {
+      toast.error(errorText(error, "Failed to remove from group"));
     }
   };
 
   const handleAddToGroup = async (transactionIds: string[]) => {
     try {
-      // Add to existing group by setting the same transaction_group_id
+      // Add to existing group by setting the same group_id
       const updatePromises = transactionIds.map(id =>
-        apiClient.updateTransaction(id, { transaction_group_id: transaction.transaction_group_id })
+        apiClient.updateTransaction(id, { group_id: transaction.group_id })
       );
       await Promise.all(updatePromises);
       onAddToGroup(transactionIds);
@@ -102,8 +102,8 @@ export function TransferPopover({
           onClick: () => handleRemoveFromGroup(transactionIds[0]),
         },
       });
-    } catch {
-      toast.error("Failed to add to group");
+    } catch (error) {
+      toast.error(errorText(error, "Failed to add to group"));
     }
   };
 

@@ -17,6 +17,7 @@ from src.apis.schemas.settlements import (
     SettlementTransaction,
 )
 from src.services.database_manager.connection import get_db_session
+from src.services.grouping.rules import split_original_sql
 from src.utils.logger import get_logger
 from src.utils.settings import get_settings
 
@@ -142,6 +143,24 @@ def _infer_paid_by(transaction: Dict[str, Any]) -> Optional[str]:
     return payer if max_paid_share > 0 else None
 
 
+def _is_refund_credit(transaction: Dict[str, Any]) -> bool:
+    """
+    A shared credit in a refund category is money back on a shared purchase, so
+    it takes each share off the side the purchase added it to. Every other
+    shared credit is someone paying the user back.
+    """
+    return transaction.get("direction") == "credit" and bool(transaction.get("is_refund"))
+
+
+def _is_group_row_credit(transaction: Dict[str, Any]) -> bool:
+    """A group whose total is money in is not someone paying the user back."""
+    return (
+        bool(transaction.get("is_grouped_expense"))
+        and transaction.get("direction") == "credit"
+        and not _is_refund_credit(transaction)
+    )
+
+
 def _get_participants_from_split_breakdown(split_breakdown: Dict[str, Any], normalize: bool = True) -> List[str]:
     """
     Extract all participants from split breakdown.
@@ -186,31 +205,22 @@ async def _get_settlement_transactions(
 ) -> List[Dict[str, Any]]:
     """Get transactions for settlement calculations."""
     
-    # Build the base query.
-    # Exclude parent transactions that have been split into children:
-    # when is_split = true children share the same transaction_group_id as a parent
-    # (is_split IS NULL or false), both would otherwise appear. We keep only the children.
-    query = """
+    # Build the base query. A split row is left out: its pieces carry the shares.
+    query = f"""
         SELECT
             id, transaction_date,
             COALESCE(user_description, description) as description,
-            amount, split_share_amount,
+            amount, split_share_amount, is_grouped_expense,
             split_breakdown, paid_by, account, direction, transaction_type,
-            raw_data->'group'->>'name' as group_name
+            raw_data->'group'->>'name' as group_name,
+            COALESCE(
+                (SELECT c.is_refund FROM categories c WHERE c.id = transactions.category_id), false
+            ) as is_refund
         FROM transactions
         WHERE is_shared = true
         AND split_breakdown IS NOT NULL
         AND is_deleted = false
-        AND NOT (
-            (is_split IS NULL OR is_split = false)
-            AND transaction_group_id IS NOT NULL
-            AND EXISTS (
-                SELECT 1 FROM transactions t2
-                WHERE t2.transaction_group_id = transactions.transaction_group_id
-                AND t2.is_split = true
-                AND t2.is_deleted = false
-            )
-        )
+        AND NOT {split_original_sql('transactions')}
     """
     
     params = {}
@@ -250,6 +260,8 @@ async def _get_settlement_transactions(
             "direction": row.direction,
             "transaction_type": row.transaction_type,
             "group_name": row.group_name,
+            "is_refund": row.is_refund,
+            "is_grouped_expense": row.is_grouped_expense,
         }
         
         # Filter by participant if specified (use normalized comparison)
@@ -272,7 +284,7 @@ def _calculate_settlements(transactions: List[Dict[str, Any]]) -> SettlementSumm
     
     for transaction in transactions:
         split_breakdown = transaction.get("split_breakdown", {})
-        if not split_breakdown:
+        if not split_breakdown or _is_group_row_credit(transaction):
             continue
         
         total_amount = transaction["amount"]
@@ -303,7 +315,8 @@ def _calculate_settlements(transactions: List[Dict[str, Any]]) -> SettlementSumm
             is_paid_by_participant = normalized_paid_by == participant or (paid_by and paid_by == participant)
 
             # Check if this is a settlement payment (incoming credit — someone paid you back)
-            is_payment_transaction = transaction.get("direction") == "credit"
+            is_refund = _is_refund_credit(transaction)
+            is_payment_transaction = transaction.get("direction") == "credit" and not is_refund
 
             if is_payment_transaction:
                 # Credit = participant paid me. Use direction as the authoritative signal.
@@ -314,7 +327,10 @@ def _calculate_settlements(transactions: List[Dict[str, Any]]) -> SettlementSumm
                 participant_balances[participant]["amount_owed_to_me"] -= payment_amount
                 participant_balances[participant]["payment_count"] += 1
             else:
-                # Regular expense
+                # Regular expense, or a refund undoing one
+                if is_refund:
+                    participant_share, my_share = -participant_share, -my_share
+
                 if is_paid_by_me:
                     # I paid for the participant's share, so they owe me their share
                     participant_balances[participant]["amount_owed_to_me"] += participant_share
@@ -460,7 +476,7 @@ async def get_participant_settlement(
 
         for transaction in transactions:
             split_breakdown = transaction.get("split_breakdown", {})
-            if not split_breakdown:
+            if not split_breakdown or _is_group_row_credit(transaction):
                 continue
 
             total_amount = transaction["amount"]
@@ -479,7 +495,8 @@ async def get_participant_settlement(
             is_paid_by_participant = normalized_paid_by == normalized_participant or (paid_by and paid_by == participant)
 
             # Check if this is a settlement payment (direction == "credit" for Splitwise payments)
-            is_payment_transaction = transaction.get("direction") == "credit"
+            is_refund = _is_refund_credit(transaction)
+            is_payment_transaction = transaction.get("direction") == "credit" and not is_refund
 
             if is_payment_transaction:
                 # Credit = participant paid me. Use direction as the authoritative signal;
@@ -502,6 +519,9 @@ async def get_participant_settlement(
 
             # Only include if there's a meaningful share for either party
             if participant_share > 0 or my_share > 0:
+                if is_refund:
+                    participant_share, my_share = -participant_share, -my_share
+
                 settlement_transaction = SettlementTransaction(
                     id=transaction["id"],
                     date=transaction["date"],

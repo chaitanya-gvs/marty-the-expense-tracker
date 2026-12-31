@@ -24,7 +24,10 @@ export interface Transaction {
   recurring_key?: string | null;
   split_breakdown?: SplitBreakdown;
   paid_by?: string;
-  transaction_group_id?: string | null;
+  split_id?: string | null; // pieces of one row
+  group_id?: string | null; // separate rows put together
+  split_parent?: SplitParent | null; // group members that are split pieces only
+  group_label?: string | null; // grouped members of a split only
   related_mails?: string[]; // Array of Gmail message IDs
   source_file?: string;
   raw_data?: unknown;
@@ -34,6 +37,12 @@ export interface Transaction {
   is_deleted?: boolean;
   deleted_at?: string | null;
   original_date?: string | null;
+}
+
+export interface SplitParent {
+  id: string;
+  description: string;
+  amount: number;
 }
 
 export interface SplitEntry {

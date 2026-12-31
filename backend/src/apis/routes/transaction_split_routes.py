@@ -4,11 +4,10 @@ Routes for split/group/transfer operations on transactions.
 
 from __future__ import annotations
 
-from decimal import Decimal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
-from sqlalchemy import text
+from sqlalchemy import func, insert, text, update
 
 from src.apis.schemas.common import ApiResponse
 from src.apis.schemas.transactions import (
@@ -19,13 +18,49 @@ from src.apis.schemas.transactions import (
     UngroupSplitRequest,
 )
 from src.services.database_manager.connection import get_session_factory
-from src.services.database_manager.operations import TransactionOperations
+from src.services.database_manager.models.transaction import Transaction
+from src.services.database_manager.operations import CategoryOperations, TransactionOperations
+from src.services.grouping.rules import (
+    GROUP_A_PART_INSTEAD,
+    group_net,
+    is_split_original,
+    split_refusal,
+)
+from src.services.grouping.totals import recalculate_groups
 from src.utils.db_utils import handle_database_operation
 from src.utils.logger import get_logger
 from src.utils.transaction_utils import _convert_db_transaction_to_response
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/transactions", tags=["transactions"])
+
+async def _write_split(source_id: str, parts: list[dict], split_id: str, delete_source: bool) -> list[str]:
+    """
+    Add the parts and move the source row into the split (or delete it) in one
+    database transaction, so a failure changes nothing. Returns the new ids.
+    """
+    async with get_session_factory()() as session, session.begin():
+        part_ids = []
+        for part in parts:
+            result = await session.execute(
+                # clock_timestamp, not the transaction's start time, keeps the parts in the order given
+                insert(Transaction)
+                .values(**part, split_id=split_id, created_at=func.clock_timestamp())
+                .returning(Transaction.id)
+            )
+            part_ids.append(str(result.scalar_one()))
+
+        changes = {"split_id": split_id, "updated_at": func.now()}
+        if delete_source:
+            changes |= {"is_deleted": True, "deleted_at": func.now()}
+        result = await session.execute(
+            update(Transaction).where(Transaction.id == source_id).values(**changes).returning(Transaction.group_id)
+        )
+        source_group = result.scalar_one_or_none()
+
+    # Splitting a grouped row is refused, so this acts only if it was grouped meanwhile
+    await recalculate_groups([source_group])
+    return part_ids
 
 
 @router.post("/group-transfer", response_model=ApiResponse)
@@ -34,24 +69,36 @@ async def group_transfer(request: GroupTransferRequest):
     logger.info("Grouping %d transactions as transfer", len(request.transaction_ids))
     try:
         # Generate a transfer group ID
-        transaction_group_id = str(uuid4())
+        group_id = str(uuid4())
+
+        for transaction_id in request.transaction_ids:
+            transaction = await TransactionOperations.get_transaction_by_id(transaction_id)
+            if transaction and transaction.get('is_grouped_expense'):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Transaction {transaction_id} is the summary row of a grouped expense. Ungroup first or select only the individual transactions.",
+                )
+            if transaction and await is_split_original(transaction):
+                raise HTTPException(status_code=400, detail=GROUP_A_PART_INSTEAD)
 
         # Update all transactions to have the same transfer group ID
         updated_transactions = []
         for transaction_id in request.transaction_ids:
             success = await TransactionOperations.update_transaction(
                 transaction_id,
-                transaction_group_id=transaction_group_id,
+                group_id=group_id,
             )
             if success:
                 transaction = await TransactionOperations.get_transaction_by_id(transaction_id)
                 updated_transactions.append(_convert_db_transaction_to_response(transaction))
 
-        logger.info("Grouped transfer, transaction_group_id=%s", transaction_group_id)
+        logger.info("Grouped transfer, group_id=%s", group_id)
         return ApiResponse(data=updated_transactions, message="Transfer grouped successfully")
 
+    except HTTPException:
+        raise
     except Exception:
-        logger.error("Failed to group transfer, transaction_group_id=%s", transaction_group_id, exc_info=True)
+        logger.error("Failed to group transfer, group_id=%s", group_id, exc_info=True)
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
@@ -62,13 +109,13 @@ async def group_expense(request: GroupExpenseRequest):
 
     Creates a new collapsed transaction with:
     - Net amount calculated from all grouped transactions (credits - debits)
-    - All individual transactions linked via transaction_group_id
+    - All individual transactions linked via group_id
     - Individual transactions hidden from main view
     - Collapsed transaction can be shared/split like any other transaction
     """
     logger.info("Grouping %d transactions as expense", len(request.transaction_ids))
     try:
-        transaction_group_id = str(uuid4())
+        group_id = str(uuid4())
 
         # Validate all transactions exist
         transactions = []
@@ -81,52 +128,24 @@ async def group_expense(request: GroupExpenseRequest):
                 raise HTTPException(status_code=404, detail=f"Transaction {transaction_id} not found")
 
             # Reject only if this row is the collapsed summary of a grouped expense (cannot group that with others)
-            if transaction.get('transaction_group_id') and transaction.get('is_grouped_expense'):
+            if transaction.get('group_id') and transaction.get('is_grouped_expense'):
                 raise HTTPException(
                     status_code=400,
                     detail=f"Transaction {transaction_id} is the summary row of a grouped expense. Ungroup first or select only the individual transactions.",
                 )
+            if await is_split_original(transaction):
+                raise HTTPException(status_code=400, detail=GROUP_A_PART_INSTEAD)
             # Individuals in a group (or orphaned group) are allowed: we will assign them to the new group
             transactions.append(transaction)
 
         if not transactions:
             raise HTTPException(status_code=400, detail="No valid transactions to group")
 
-        # Calculate net amount
-        # Credits are positive, debits are negative (algebraic sum)
-        net_amount = Decimal('0')
-        earliest_date = None
-
-        for transaction in transactions:
-            # For transactions with refunds, use net_amount; otherwise use amount
-            amount = transaction.get('net_amount') or transaction.get('amount', 0)
-
-            # For shared/split transactions, use split_share_amount if available
-            if transaction.get('is_shared') and transaction.get('split_share_amount'):
-                amount = transaction.get('split_share_amount')
-
-            # Convert to Decimal for accurate calculation
-            amount = Decimal(str(amount))
-
-            # Credits are positive, debits are negative
-            if transaction.get('direction') == 'credit':
-                net_amount += amount
-            else:  # debit
-                net_amount -= amount
-
-            # Track earliest date
-            tx_date = transaction.get('transaction_date')
-            if earliest_date is None or (tx_date and tx_date < earliest_date):
-                earliest_date = tx_date
-
-        # Determine direction based on net amount
-        # Positive net = credit, Negative net = debit
-        if net_amount >= 0:
-            direction = 'credit'
-            amount_abs = net_amount
-        else:
-            direction = 'debit'
-            amount_abs = -net_amount
+        amount_abs, direction = group_net(transactions)
+        net_amount = -amount_abs if direction == "debit" else amount_abs
+        earliest_date = min(
+            (t['transaction_date'] for t in transactions if t.get('transaction_date')), default=None
+        )
 
         # Update all individual transactions with the group ID
         updated_transactions = []
@@ -134,7 +153,7 @@ async def group_expense(request: GroupExpenseRequest):
             success = await handle_database_operation(
                 TransactionOperations.update_transaction,
                 str(transaction.get('id')),
-                transaction_group_id=transaction_group_id,
+                group_id=group_id,
             )
             if success:
                 updated_tx = await handle_database_operation(
@@ -171,7 +190,7 @@ async def group_expense(request: GroupExpenseRequest):
             related_mails=[],
             source_file=None,
             raw_data=None,
-            transaction_group_id=transaction_group_id,
+            group_id=group_id,
             is_grouped_expense=True,
             transaction_source="manual_entry",
         )
@@ -182,13 +201,13 @@ async def group_expense(request: GroupExpenseRequest):
             collapsed_transaction_id,
         )
 
-        logger.info("Grouped %d transactions, transaction_group_id=%s", len(transactions), transaction_group_id)
+        logger.info("Grouped %d transactions, group_id=%s", len(transactions), group_id)
         return ApiResponse(
             data={
                 "collapsed_transaction": _convert_db_transaction_to_response(collapsed_transaction),
                 "grouped_transactions": updated_transactions,
                 "net_amount": float(net_amount),
-                "transaction_group_id": transaction_group_id,
+                "group_id": group_id,
             },
             message=f"Successfully grouped {len(transactions)} transactions into a single expense",
         )
@@ -196,7 +215,7 @@ async def group_expense(request: GroupExpenseRequest):
     except HTTPException:
         raise
     except Exception:
-        logger.error("Failed to group expense, transaction_group_id=%s", transaction_group_id, exc_info=True)
+        logger.error("Failed to group expense, group_id=%s", group_id, exc_info=True)
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
@@ -206,10 +225,10 @@ async def ungroup_expense(request: UngroupExpenseRequest):
     Ungroup expense transactions.
 
     - Deletes the collapsed transaction (where is_grouped_expense = True)
-    - Removes transaction_group_id from all individual transactions
+    - Removes group_id from all individual transactions
     - Individual transactions become visible again in the main view
     """
-    logger.info("Ungrouping expense, transaction_group_id=%s", request.transaction_group_id)
+    logger.info("Ungrouping expense, group_id=%s", request.group_id)
     try:
         async with get_session_factory()() as session:
             # Get all transactions in the group
@@ -217,10 +236,10 @@ async def ungroup_expense(request: UngroupExpenseRequest):
                 text("""
                     SELECT id, is_grouped_expense
                     FROM transactions
-                    WHERE transaction_group_id = :group_id
+                    WHERE group_id = :group_id
                     AND is_deleted = false
                 """),
-                {"group_id": request.transaction_group_id},
+                {"group_id": request.group_id},
             )
             transactions = result.fetchall()
 
@@ -231,18 +250,11 @@ async def ungroup_expense(request: UngroupExpenseRequest):
                     message="Grouped expense already ungrouped",
                 )
 
-            # Find the collapsed transaction and individual transactions
-            collapsed_transaction_id = None
-            individual_transaction_ids = []
+            # Old data can hold more than one group row per group, so all of them go
+            collapsed_transaction_ids = [str(t.id) for t in transactions if t.is_grouped_expense]
+            individual_transaction_ids = [str(t.id) for t in transactions if not t.is_grouped_expense]
 
-            for t in transactions:
-                if t.is_grouped_expense:
-                    collapsed_transaction_id = str(t.id)
-                else:
-                    individual_transaction_ids.append(str(t.id))
-
-            # Delete the collapsed transaction if it exists
-            if collapsed_transaction_id:
+            for collapsed_transaction_id in collapsed_transaction_ids:
                 await handle_database_operation(
                     TransactionOperations.delete_transaction,
                     collapsed_transaction_id,
@@ -254,7 +266,7 @@ async def ungroup_expense(request: UngroupExpenseRequest):
                 success = await handle_database_operation(
                     TransactionOperations.update_transaction,
                     transaction_id,
-                    transaction_group_id=None,
+                    group_id=None,
                 )
                 if success:
                     restored = await handle_database_operation(
@@ -264,11 +276,11 @@ async def ungroup_expense(request: UngroupExpenseRequest):
                     if restored is not None:
                         restored_transactions.append(_convert_db_transaction_to_response(restored))
 
-            logger.info("Ungrouped expense, transaction_group_id=%s", request.transaction_group_id)
+            logger.info("Ungrouped expense, group_id=%s", request.group_id)
             return ApiResponse(
                 data={
                     "restored_transactions": restored_transactions,
-                    "deleted_collapsed": collapsed_transaction_id is not None,
+                    "deleted_collapsed": bool(collapsed_transaction_ids),
                 },
                 message=f"Ungrouped expense. {len(restored_transactions)} transactions restored.",
             )
@@ -276,89 +288,85 @@ async def ungroup_expense(request: UngroupExpenseRequest):
     except HTTPException:
         raise
     except Exception:
-        logger.error("Failed to ungroup expense, transaction_group_id=%s", request.transaction_group_id, exc_info=True)
+        logger.error("Failed to ungroup expense, group_id=%s", request.group_id, exc_info=True)
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
 @router.post("/ungroup-split", response_model=ApiResponse)
 async def ungroup_split_transactions(request: UngroupSplitRequest):
     """
-    Ungroup split transactions and restore the original.
+    Remove a split: delete its pieces and bring the original back, in one database
+    transaction.
 
-    Strategy:
-    - If original transaction exists in group (wasn't deleted), restore it
-    - Delete all split part transactions
-    - If original was deleted during split, there's nothing to restore
+    The original is the live row of the split that is not a piece, or else the
+    soft-deleted one (the split was made without keeping it). With neither, the
+    pieces are all that is left of the amount, so the split cannot be removed.
     """
-    logger.info("Ungrouping split, transaction_group_id=%s", request.transaction_group_id)
+    logger.info("Ungrouping split, split_id=%s", request.split_id)
     try:
-        async with get_session_factory()() as session:
-            # Get all transactions in the split group (both parent and children)
+        async with get_session_factory()() as session, session.begin():
             result = await session.execute(
                 text("""
-                    SELECT id, description, amount, created_at, is_split
+                    SELECT id, COALESCE(NULLIF(user_description, ''), description) AS description,
+                           is_split, is_deleted, group_id
                     FROM transactions
-                    WHERE transaction_group_id = :group_id
-                    ORDER BY created_at ASC
+                    WHERE split_id = :split_id
+                    ORDER BY is_deleted, deleted_at DESC, created_at
                 """),
-                {"group_id": request.transaction_group_id},
+                {"split_id": request.split_id},
             )
-            transactions = result.fetchall()
+            rows = result.fetchall()
+            live = [row for row in rows if not row.is_deleted]
 
-            if not transactions:
+            if not live:
                 raise HTTPException(status_code=404, detail="Split group not found")
 
-            # Find the parent transaction (is_split=false) and split parts (is_split=true)
-            original_transaction = None
-            split_parts = []
-
-            for t in transactions:
-                # Parent transaction has is_split=false
-                if not t.is_split:
-                    original_transaction = t
-                else:
-                    # Child transactions have is_split=true
-                    split_parts.append(t)
-
-            # Delete all split parts (children)
-            for split_part in split_parts:
-                await handle_database_operation(
-                    TransactionOperations.delete_transaction,
-                    str(split_part.id),
+            split_parts = [row for row in live if row.is_split]
+            grouped_part = next((part for part in split_parts if part.group_id), None)
+            if grouped_part:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f'Ungroup "{grouped_part.description}" before removing the split',
                 )
 
-            # Restore the original transaction if it exists
-            if original_transaction:
-                await handle_database_operation(
-                    TransactionOperations.update_transaction,
-                    str(original_transaction.id),
-                    is_split=False,
-                    transaction_group_id=None,
+            # Live rows sort first, then the most recently deleted
+            original = next((row for row in rows if not row.is_split), None)
+            if not original:
+                raise HTTPException(
+                    status_code=400,
+                    detail="The original was not kept, so this split cannot be removed",
                 )
 
-                # Fetch the restored transaction
-                restored = await handle_database_operation(
-                    TransactionOperations.get_transaction_by_id,
-                    str(original_transaction.id),
+            if split_parts:
+                await session.execute(
+                    update(Transaction)
+                    .where(Transaction.id.in_([part.id for part in split_parts]))
+                    .values(is_deleted=True, deleted_at=func.now(), updated_at=func.now())
                 )
+            await session.execute(
+                update(Transaction)
+                .where(Transaction.id == original.id)
+                .values(split_id=None, is_deleted=False, deleted_at=None, updated_at=func.now())
+            )
 
-                logger.info("Ungrouped split, transaction_group_id=%s", request.transaction_group_id)
-                return ApiResponse(
-                    data=_convert_db_transaction_to_response(restored),
-                    message=f"Split removed. Original transaction restored. {len(split_parts)} split parts deleted.",
-                )
-            else:
-                logger.info("Ungrouped split, transaction_group_id=%s", request.transaction_group_id)
-                return ApiResponse(
-                    data={"deleted_count": len(split_parts)},
-                    message=f"Split removed. {len(split_parts)} split parts deleted. Original was not in the group.",
-                )
+        # A grouped piece is refused above, so only the returning original can change a total
+        await recalculate_groups([original.group_id])
 
+        restored = await handle_database_operation(
+            TransactionOperations.get_transaction_by_id,
+            str(original.id),
+        )
+        logger.info("Ungrouped split, split_id=%s", request.split_id)
+        return ApiResponse(
+            data=_convert_db_transaction_to_response(restored),
+            message="Split removed. "
+            + ("Deleted original restored." if original.is_deleted else "Original transaction restored."),
+        )
 
     except HTTPException:
         raise
     except Exception:
-        logger.error("Failed to ungroup split, transaction_group_id=%s", request.transaction_group_id, exc_info=True)
+        logger.error("Failed to ungroup split, split_id=%s", request.split_id, exc_info=True)
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
@@ -367,7 +375,7 @@ async def split_transaction(request: SplitTransactionRequest):
     """Split a transaction into multiple parts."""
     logger.info("Splitting transaction id=%s into %d parts", request.transaction_id, len(request.parts))
     try:
-        # Generate transaction group ID early so it's available for error logging
+        # Generate the split ID early so it's available for error logging
         split_group_id = str(uuid4())
 
         # Get the original transaction
@@ -379,19 +387,19 @@ async def split_transaction(request: SplitTransactionRequest):
         if not original_transaction:
             raise HTTPException(status_code=404, detail="Transaction not found")
 
-        # Validate that the sum of parts equals the original amount
-        # For shared transactions, validate against split_share_amount (the user's share)
-        # For regular transactions, validate against the full amount
-        total_parts_amount = sum(part.amount for part in request.parts)
-        is_shared = original_transaction.get('is_shared', False)
-        split_share_amount = original_transaction.get('split_share_amount')
+        refusal = split_refusal(original_transaction)
+        if refusal:
+            raise HTTPException(status_code=400, detail=refusal)
+        if await is_split_original(original_transaction):
+            raise HTTPException(status_code=400, detail="This is already split")
 
-        if is_shared and split_share_amount is not None:
-            # Splitting a shared transaction - validate against the user's share
-            expected_amount = abs(float(split_share_amount))
-        else:
-            # Splitting a regular transaction - validate against the full amount
-            expected_amount = abs(float(original_transaction.get('amount', 0)))
+        # A piece that is split again is replaced by the new pieces, in the same split
+        is_piece = bool(original_transaction.get('is_split'))
+        if is_piece and original_transaction.get('split_id'):
+            split_group_id = str(original_transaction['split_id'])
+
+        total_parts_amount = sum(part.amount for part in request.parts)
+        expected_amount = abs(float(original_transaction.get('amount', 0)))
 
         if abs(float(total_parts_amount) - expected_amount) > 0.01:  # Allow small floating point differences
             raise HTTPException(
@@ -399,113 +407,55 @@ async def split_transaction(request: SplitTransactionRequest):
                 detail=f"Sum of split parts ({total_parts_amount}) does not equal expected amount ({expected_amount})",
             )
 
-        # Create new transactions for each split part
+        category_ids = {}
+        for name in {part.category or original_transaction.get('category') for part in request.parts}:
+            category = await CategoryOperations.get_category_by_name(name) if name else None
+            category_ids[name] = category['id'] if category else None
+
+        parts = [
+            {
+                "transaction_date": original_transaction.get('transaction_date'),
+                "transaction_time": original_transaction.get('transaction_time'),
+                "amount": part.amount,
+                "direction": original_transaction.get('direction'),
+                "transaction_type": original_transaction.get('transaction_type', 'purchase'),
+                "account": original_transaction.get('account'),
+                "category_id": category_ids[part.category or original_transaction.get('category')],
+                "sub_category": part.subcategory or original_transaction.get('sub_category'),
+                "description": part.description,
+                "tags": part.tags,
+                "notes": part.notes,
+                "reference_number": original_transaction.get('reference_number'),
+                "related_mails": original_transaction.get('related_mails', []),
+                "source_file": original_transaction.get('source_file'),
+                # raw_data is not copied to pieces, to avoid serialization issues
+                "is_split": True,
+                "transaction_source": "manual_entry",
+            }
+            for part in request.parts
+        ]
+
+        # A re-split piece is deleted: left alive it would stay counted next to its new pieces.
+        # Any other source records its split even when deleted; is_split stays false, it is not a piece.
+        part_ids = await handle_database_operation(
+            _write_split,
+            request.transaction_id,
+            parts,
+            split_group_id,
+            is_piece or request.delete_original,
+        )
+
+        listed_ids = part_ids if is_piece or request.delete_original else [request.transaction_id, *part_ids]
         created_transactions = []
-
-        # Preserve shared transaction properties if applicable
-        original_is_shared = original_transaction.get('is_shared', False)
-        original_split_breakdown = original_transaction.get('split_breakdown')
-        original_paid_by = original_transaction.get('paid_by')
-
-        for part in request.parts:
-            try:
-                # For shared transactions, each split part inherits the shared properties
-                # but with a new split_breakdown that represents just this portion
-                if original_is_shared and original_split_breakdown:
-                    # This part represents a portion of the user's share
-                    # Create a simplified split_breakdown showing that:
-                    # - Total amount is the part amount
-                    # - User's share is the full part amount (since we're splitting their share)
-                    # - Original payer information is preserved
-                    part_split_share_amount = part.amount
-                    part_is_shared = True
-
-                    # Create a split_breakdown with just "me" as participant for this part
-                    # This ensures settlement calculations work correctly
-                    # Convert amount to float to ensure JSON serialization works
-                    part_split_breakdown = {
-                        "mode": "custom",
-                        "include_me": True,
-                        "entries": [
-                            {"participant": "me", "amount": float(part.amount)},
-                        ],
-                        "paid_by": original_paid_by,
-                        "total_participants": 1,
-                    }
-                else:
-                    part_split_share_amount = None
-                    part_is_shared = False
-                    part_split_breakdown = None
-
-                # Create the split transaction with the same base properties as the original
-                transaction_id = await handle_database_operation(
-                    TransactionOperations.create_transaction,
-                    transaction_date=original_transaction.get('transaction_date'),
-                    amount=part.amount,
-                    direction=original_transaction.get('direction'),
-                    transaction_type=original_transaction.get('transaction_type', 'purchase'),
-                    account=original_transaction.get('account'),
-                    category=part.category or original_transaction.get('category'),
-                    description=part.description,
-                    transaction_time=original_transaction.get('transaction_time'),
-                    split_share_amount=part_split_share_amount,
-                    is_shared=part_is_shared,
-                    is_split=True,  # Mark as a split transaction
-                    split_breakdown=part_split_breakdown,
-                    paid_by=original_paid_by if original_is_shared else None,
-                    sub_category=part.subcategory or original_transaction.get('sub_category'),
-                    tags=part.tags,
-                    notes=part.notes,
-                    reference_number=original_transaction.get('reference_number'),
-                    related_mails=original_transaction.get('related_mails', []),
-                    source_file=original_transaction.get('source_file'),
-                    raw_data=None,  # Don't copy raw_data to split transactions to avoid serialization issues
-                    transaction_group_id=split_group_id,
-                    transaction_source="manual_entry",
-                )
-
-                # Fetch the created transaction
-                created_transaction = await handle_database_operation(
-                    TransactionOperations.get_transaction_by_id,
-                    transaction_id,
-                )
-                created_transactions.append(_convert_db_transaction_to_response(created_transaction))
-
-            except Exception:
-                logger.error(
-                    "Failed to create split part %r, transaction_group_id=%s",
-                    part.description,
-                    split_group_id,
-                    exc_info=True,
-                )
-                # Continue with other parts even if one fails
-                continue
-
-        # Handle original transaction
-        if request.delete_original:
-            # Delete the original transaction
-            await handle_database_operation(
-                TransactionOperations.delete_transaction,
-                request.transaction_id,
-            )
-        else:
-            # Add the original transaction to the group but keep is_split=False
-            # This allows us to identify it as the parent transaction
-            await handle_database_operation(
-                TransactionOperations.update_transaction,
-                request.transaction_id,
-                is_split=False,  # Keep as False to identify as parent
-                transaction_group_id=split_group_id,
-            )
-            # Fetch the updated original transaction
-            updated_original = await handle_database_operation(
+        for transaction_id in listed_ids:
+            transaction = await handle_database_operation(
                 TransactionOperations.get_transaction_by_id,
-                request.transaction_id,
+                transaction_id,
             )
-            created_transactions.insert(0, _convert_db_transaction_to_response(updated_original))
+            created_transactions.append(_convert_db_transaction_to_response(transaction))
 
         logger.info(
-            "Split transaction into %d parts, transaction_group_id=%s",
+            "Split transaction into %d parts, split_id=%s",
             len(created_transactions),
             split_group_id,
         )
@@ -521,7 +471,7 @@ async def split_transaction(request: SplitTransactionRequest):
         raise
     except Exception:
         logger.error(
-            "Failed to split transaction, transaction_group_id=%s",
+            "Failed to split transaction, split_id=%s",
             split_group_id,
             exc_info=True,
         )
