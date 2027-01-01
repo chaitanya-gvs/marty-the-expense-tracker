@@ -31,7 +31,7 @@ import {
 import { Transaction, Tag, Category } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
-import { formatCurrency } from "@/lib/format-utils";
+import { formatCurrency, shortAccountName } from "@/lib/format-utils";
 import { TransactionInlineEdit } from "./transaction-inline-edit";
 import { isSplitPiece, splitRefusal, shareReviewMessage } from "@/lib/transaction-rules";
 import { InlineCategoryDropdown } from "./inline-category-dropdown";
@@ -53,8 +53,7 @@ function processAccountInfo(accountName: string) {
     };
   }
 
-  const words = accountName.split(" ");
-  const processedName = words.slice(0, -2).join(" ");
+  const processedName = shortAccountName(accountName);
   const isCreditCard = accountName.toLowerCase().includes("credit");
   const icon = isCreditCard ? (
     <CreditCard className="h-3 w-3 mr-1" />

@@ -3,7 +3,7 @@
 import React, { useState, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { formatCurrency, formatDate } from "@/lib/format-utils";
+import { formatCurrency, formatDate, shortAccountName } from "@/lib/format-utils";
 import { Transaction } from "@/lib/types";
 import { apiClient, errorText } from "@/lib/api/client";
 import { toast } from "sonner";
@@ -72,7 +72,7 @@ export function TransferGroupSection({
           description: t.description,
           date: t.date,
           amount: t.amount,
-          account: t.account.split(' ').slice(0, -2).join(' '), // Remove last 2 words
+          account: shortAccountName(t.account),
           direction: t.direction,
           confidence: 0.8, // Placeholder confidence
           reason: "Similar amount, opposite direction, different account"
@@ -186,7 +186,7 @@ export function TransferGroupSection({
                     {t.description}
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400">
-                    {formatDate(t.date)} · {formatCurrency(Math.abs(t.amount))} · {t.account.split(' ').slice(0, -2).join(' ')}
+                    {formatDate(t.date)} · {formatCurrency(Math.abs(t.amount))} · {shortAccountName(t.account)}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">

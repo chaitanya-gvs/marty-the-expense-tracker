@@ -13,7 +13,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Search, Loader2, Mail, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
 import { format, addDays, subDays } from "date-fns";
-import { formatCurrency, formatDate } from "@/lib/format-utils";
+import { formatCurrency, formatDate, shortAccountName } from "@/lib/format-utils";
 
 interface EmailLinksDrawerProps {
   transaction: Transaction;
@@ -233,7 +233,7 @@ export function EmailLinksDrawer({
     transaction.related_mails?.includes(messageId) || false;
 
   const accountDisplay = transaction.account
-    ? transaction.account.split(" ").slice(0, -2).join(" ") || transaction.account
+    ? shortAccountName(transaction.account)
     : null;
 
   return (

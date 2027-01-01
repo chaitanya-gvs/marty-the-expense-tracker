@@ -48,7 +48,7 @@ import { GroupExpenseSearchModal } from "./group-expense-search-modal";
 import { EmailLinksDrawer } from "./email-links-drawer";
 import { DeleteConfirmationDialog } from "./delete-confirmation-dialog";
 import { PdfViewer } from "./pdf-viewer";
-import { formatCurrency } from "@/lib/format-utils";
+import { formatCurrency, shortAccountName } from "@/lib/format-utils";
 import { isSplitPiece, shareReviewMessage, splitRefusal } from "@/lib/transaction-rules";
 
 // Wrapper component to fetch missing related transactions
@@ -1147,7 +1147,7 @@ export function TransactionsTable({ filters, sort }: TransactionsTableProps) {
                             {formatCurrency(member.amount)}
                           </Badge>
                         </td>
-                        <td className="px-3 py-2 text-xs text-muted-foreground">{member.account.split(" ").slice(0, -2).join(" ")}</td>
+                        <td className="px-3 py-2 text-xs text-muted-foreground">{shortAccountName(member.account)}</td>
                         <td className="px-3 py-2 text-xs text-muted-foreground">{member.category || "Uncategorized"}</td>
                         <td colSpan={colCount - (isMultiSelectMode ? 6 : 5)} className="px-3 py-2"></td>
                       </tr>

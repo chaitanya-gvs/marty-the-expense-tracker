@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { formatCurrency, formatDate } from "@/lib/format-utils";
+import { formatCurrency, formatDate, shortAccountName } from "@/lib/format-utils";
 import { Transaction } from "@/lib/types";
 import { apiClient, errorText } from "@/lib/api/client";
 import { toast } from "sonner";
@@ -147,7 +147,7 @@ export function TransferPopover({
                         {t.description}
                       </div>
                       <div className="text-xs text-slate-400">
-                        {formatDate(t.date)} · {formatCurrency(Math.abs(t.amount))} · {t.account.split(' ').slice(0, -2).join(' ')}
+                        {formatDate(t.date)} · {formatCurrency(Math.abs(t.amount))} · {shortAccountName(t.account)}
                       </div>
                     </div>
                     <div className="flex items-center gap-2">

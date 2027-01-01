@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
-import { formatCurrency, formatDate } from "@/lib/format-utils";
+import { formatCurrency, formatDate, shortAccountName } from "@/lib/format-utils";
 import { Transaction } from "@/lib/types";
 import { apiClient } from "@/lib/api/client";
 import { Search, Loader2, Layers, Ungroup } from "lucide-react";
@@ -206,7 +206,7 @@ export function GroupExpenseSearchModal({
                       <p className="text-xs text-muted-foreground">
                         {[
                           formatDate(t.date),
-                          t.account?.split(" ").slice(0, -2).join(" ") || (t.account || null),
+                          shortAccountName(t.account) || null,
                         ].filter(Boolean).join(" · ")}
                       </p>
                     </div>
@@ -230,7 +230,7 @@ export function GroupExpenseSearchModal({
                 <p className="text-xs text-muted-foreground">
                   {[
                     formatDate(initialTransaction.date),
-                    initialTransaction.account?.split(" ").slice(0, -2).join(" ") || (initialTransaction.account || null),
+                    shortAccountName(initialTransaction.account) || null,
                   ].filter(Boolean).join(" · ")}
                 </p>
               </div>
@@ -302,7 +302,7 @@ export function GroupExpenseSearchModal({
                   <div className="text-xs text-muted-foreground">
                     {[
                       formatDate(t.date),
-                      t.account?.split(" ").slice(0, -2).join(" ") || null,
+                      shortAccountName(t.account) || null,
                       t.category || null,
                     ].filter(Boolean).join(" · ")}
                   </div>

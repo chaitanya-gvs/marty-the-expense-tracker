@@ -26,6 +26,17 @@ export function formatCurrency(amount: number | null | undefined): string {
 }
 
 /**
+ * A short label for an account: its name without the trailing type words
+ * ("Axis Atlas Credit Card" -> "Axis Atlas", "Yes Bank Savings Account" -> "Yes Bank").
+ * A name of one or two words ("Cash") is already short and is kept whole.
+ */
+export function shortAccountName(account: string | null | undefined): string {
+  const name = (account ?? "").trim();
+  const words = name.split(/\s+/).filter(Boolean);
+  return words.length > 2 ? words.slice(0, -2).join(" ") : name;
+}
+
+/**
  * Safely format a date
  * Uses a consistent format during SSR to prevent hydration mismatches
  */
