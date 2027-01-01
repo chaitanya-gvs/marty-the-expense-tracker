@@ -15,7 +15,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { formatCurrency, formatDate } from "@/lib/format-utils";
+import { formatCurrency, formatDate, shortAccountName } from "@/lib/format-utils";
 import { Transaction } from "@/lib/types";
 import { toast } from "sonner";
 import {
@@ -173,7 +173,7 @@ export function RelatedTransactionsDrawer({
           <div className={cn("text-xs font-mono", isDebit ? DEBIT_TEXT : CREDIT_TEXT)}>
             {isDebit ? "↓" : "↑"} {formatCurrency(Math.abs(t.amount))}
             <span className="text-muted-foreground font-sans"> · {formatDate(t.date)}</span>
-            {t.account && <span className="text-muted-foreground font-sans"> · {t.account.split(" ").slice(0, -2).join(" ") || t.account}</span>}
+            {t.account && <span className="text-muted-foreground font-sans"> · {shortAccountName(t.account)}</span>}
           </div>
           {(t.category || t.subcategory) && (
             <div className="flex items-center gap-1 pt-0.5">
@@ -396,7 +396,7 @@ export function RelatedTransactionsDrawer({
                 {[
                   formatDate(parentTx.date),
                   parentTx.account
-                    ? parentTx.account.split(" ").slice(0, -2).join(" ") || parentTx.account
+                    ? shortAccountName(parentTx.account)
                     : null,
                 ]
                   .filter(Boolean)

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
-import { formatCurrency, formatDate } from "@/lib/format-utils";
+import { formatCurrency, formatDate, shortAccountName } from "@/lib/format-utils";
 import { Transaction } from "@/lib/types";
 import { apiClient } from "@/lib/api/client";
 import { toast } from "sonner";
@@ -125,7 +125,7 @@ export function GroupTransferModal({
         description: t.description,
         date: t.date,
         amount: t.amount,
-        account: t.account.split(" ").slice(0, -2).join(" "),
+        account: shortAccountName(t.account),
         direction: t.direction,
         isSimilarAmount:
           Math.abs(Math.abs(t.amount) - Math.abs(transaction.amount)) <
@@ -202,7 +202,7 @@ export function GroupTransferModal({
               </div>
               <div className="text-xs text-[var(--modal-muted)] mt-0.5">
                 {formatDate(transaction.date)} •{" "}
-                {transaction.account.split(" ").slice(0, -2).join(" ")}
+                {shortAccountName(transaction.account)}
               </div>
             </div>
             <Badge
@@ -252,7 +252,7 @@ export function GroupTransferModal({
                         {t.description}
                       </div>
                       <div className="text-xs text-[var(--modal-muted)] mt-0.5">
-                        {formatDate(t.date)} • {t.account.split(" ").slice(0, -2).join(" ")}
+                        {formatDate(t.date)} • {shortAccountName(t.account)}
                       </div>
                     </div>
                     <Badge

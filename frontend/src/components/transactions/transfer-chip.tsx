@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { formatCurrency } from "@/lib/format-utils";
+import { formatCurrency, shortAccountName } from "@/lib/format-utils";
 import { Transaction } from "@/lib/types";
 import { TransferPopover } from "./transfer-popover";
 
@@ -39,8 +39,8 @@ export function TransferChip({
     const creditTransaction = transferGroup.find(t => t.direction === "credit");
     
     if (debitTransaction && creditTransaction) {
-      const sourceAccount = debitTransaction.account.split(' ').slice(0, -2).join(' ');
-      const destinationAccount = creditTransaction.account.split(' ').slice(0, -2).join(' ');
+      const sourceAccount = shortAccountName(debitTransaction.account);
+      const destinationAccount = shortAccountName(creditTransaction.account);
       
       return (
         <div className="relative">

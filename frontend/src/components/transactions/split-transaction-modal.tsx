@@ -11,7 +11,7 @@ import { Transaction } from "@/lib/types";
 import { apiClient, errorText } from "@/lib/api/client";
 import { toast } from "sonner";
 import { Plus, Trash2, Split, Check } from "lucide-react";
-import { formatCurrency, formatDate } from "@/lib/format-utils";
+import { formatCurrency, formatDate, shortAccountName } from "@/lib/format-utils";
 import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { FieldAutocomplete } from "@/components/transactions/field-autocomplete";
@@ -216,7 +216,7 @@ export function SplitTransactionModal({
   };
 
   const accountDisplay = transaction.account
-    ? transaction.account.split(" ").slice(0, -2).join(" ") || transaction.account
+    ? shortAccountName(transaction.account)
     : null;
 
   return (

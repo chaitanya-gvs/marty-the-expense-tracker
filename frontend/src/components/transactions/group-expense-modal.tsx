@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import { Modal } from "@/components/ui/modal";
 import { FieldRow, ResultItem } from "@/components/ui/modal/primitives";
 import { Button } from "@/components/ui/button";
-import { formatCurrency, formatDate } from "@/lib/format-utils";
+import { formatCurrency, formatDate, shortAccountName } from "@/lib/format-utils";
 import { Transaction } from "@/lib/types";
 import { apiClient, errorText } from "@/lib/api/client";
 import { toast } from "sonner";
@@ -219,7 +219,7 @@ export function GroupExpenseModal({
                       <p className="text-xs text-muted-foreground">
                         {[
                           formatDate(tx.date),
-                          tx.account?.split(" ").slice(0, -2).join(" ") || null,
+                          shortAccountName(tx.account) || null,
                           tx.category || null,
                         ].filter(Boolean).join(" · ")}
                       </p>
