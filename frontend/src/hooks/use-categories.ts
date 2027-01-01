@@ -1,12 +1,35 @@
 "use client";
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { apiClient } from "@/lib/api/client";
 import { Category } from "@/lib/types";
 import { toast } from "sonner";
 
 // Query keys
 const CATEGORIES_QUERY_KEY = ["categories"];
+
+// Cached data that carries a category's name. Screens look the category up by that
+// name, so stale copies show a renamed category as "(deleted)".
+const CATEGORY_DEPENDENT_KEYS = [
+  "transactions",
+  "transactions-infinite",
+  "transaction",
+  "budgets",
+  "expense-analytics",
+  "review-queue",
+];
+
+function invalidateCategoryData(queryClient: QueryClient) {
+  queryClient.invalidateQueries({ queryKey: CATEGORIES_QUERY_KEY });
+  for (const key of CATEGORY_DEPENDENT_KEYS) {
+    queryClient.invalidateQueries({ queryKey: [key] });
+  }
+}
 
 // Get all categories
 export function useCategories(transactionType?: "debit" | "credit") {
@@ -82,7 +105,7 @@ export function useUpdateCategory() {
       };
     }) => apiClient.updateCategory(categoryId, categoryData),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: CATEGORIES_QUERY_KEY });
+      invalidateCategoryData(queryClient);
       toast.success("Category updated successfully");
     },
     onError: () => {
@@ -98,7 +121,7 @@ export function useDeleteCategory() {
   return useMutation({
     mutationFn: (categoryId: string) => apiClient.deleteCategory(categoryId),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: CATEGORIES_QUERY_KEY });
+      invalidateCategoryData(queryClient);
       toast.success("Category deleted successfully");
     },
     onError: () => {
@@ -120,7 +143,7 @@ export function useUpsertCategory() {
       transaction_type?: "debit" | "credit" | null;
     }) => apiClient.upsertCategory(categoryData),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: CATEGORIES_QUERY_KEY });
+      invalidateCategoryData(queryClient);
       toast.success("Category saved successfully");
     },
     onError: () => {
