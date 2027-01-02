@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import codecs
 import re
 from email.header import decode_header, make_header
 from email.message import Message
@@ -37,12 +38,24 @@ def _decoded(part: Message) -> bytes:
     return part.get_payload(decode=True) or b""
 
 
+def _windows_bytes(error: UnicodeDecodeError) -> tuple[str, int]:
+    return error.object[error.start:error.end].decode("cp1252", "replace"), error.end
+
+
+# Senders often put Windows bytes in mail labelled UTF-8 or ASCII, which Gmail reads.
+codecs.register_error("windows_bytes", _windows_bytes)
+
+
 def _utf8(part: Message, data: bytes) -> bytes:
     charset = part.get_content_charset() or "utf-8"
     try:
-        return data.decode(charset, "replace").encode()
+        name = codecs.lookup(charset).name
+        if name in ("utf-8", "ascii"):
+            return data.decode("utf-8", "windows_bytes").encode()
+        # As browsers do: mail labelled Latin-1 is really its Windows superset.
+        return data.decode("cp1252" if name == "iso8859-1" else name, "replace").encode()
     except (LookupError, ValueError):
-        return data.decode("utf-8", "replace").encode()
+        return data.decode("utf-8", "windows_bytes").encode()
 
 
 def _walk(part: Message, number: str) -> Iterator[tuple[str, Message]]:

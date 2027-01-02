@@ -73,6 +73,26 @@ def describe_body(api: str, imap: str) -> str:
     return f"{len(changes)} change(s) {sizes}: {'; '.join(changes[:4])}"
 
 
+def describe_attachments(api: list, imap: list) -> str:
+    """Attachments are (file name, type, size, digest); names are masked."""
+    report = [f"{len(api)} by API, {len(imap)} by IMAP"]
+    for number, (a, b) in enumerate(zip(api, imap), 1):
+        changes = []
+        if a[0] != b[0]:
+            changes.append(f"name: {describe_body(a[0], b[0])}")
+        if a[1] != b[1]:
+            changes.append(f"{a[1]} -> {b[1]}")
+        if a[2] != b[2]:
+            changes.append(f"size {a[2]} -> {b[2]}")
+        if a[3] != b[3]:
+            changes.append("content differs")
+        if changes:
+            report.append(f"#{number} {', '.join(changes)}")
+    for label, extra in (("API", api[len(imap):]), ("IMAP", imap[len(api):])):
+        report += [f"only by {label}: {kind}, {size} bytes" for _, kind, size, _ in extra]
+    return "; ".join(report)
+
+
 def comparable(client, message_id: str, parser) -> dict[str, Any]:
     content = client.get_email_content(message_id)
     result = {key: content.get(key) for key in FIELDS}
@@ -181,9 +201,13 @@ def main() -> int:
             if differences:
                 problems += 1
                 print(f"  {message_id} differs: {', '.join(differences)}")
-                if "body" in differences and described < 3:
+                shown = [name for name in ("subject", "sender", "body", "attachments") if name in differences]
+                if shown and described < 3:
                     described += 1
-                    print(f"    body: {describe_body(api['body'] or '', other['body'] or '')}")
+                    for name in shown:
+                        describe = describe_attachments if name == "attachments" else describe_body
+                        empty = [] if name == "attachments" else ""
+                        print(f"    {name}: {describe(api[name] or empty, other[name] or empty)}")
     imap.session.close()
     print(f"{compared} messages compared, {problems} problem(s).")
     return 1 if problems or not compared else 0

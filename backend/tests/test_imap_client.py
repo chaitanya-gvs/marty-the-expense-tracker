@@ -1,4 +1,6 @@
 """The IMAP mail client gives the same results as the Gmail API one."""
+from email.parser import BytesParser
+from src.services.email_ingestion.mime_payload import mime_to_payload
 import base64
 from email.message import EmailMessage
 from unittest.mock import MagicMock
@@ -272,3 +274,15 @@ def test_file_names_written_as_raw_utf8(mailbox, gmail_env):
 
     assert attachment["filename"] == "विवरण.pdf"
     assert client.download_attachment(ID, attachment["attachment_id"]) == b"%PDF"
+
+
+@pytest.mark.parametrize("charset", ['; charset="utf-8"', '; charset="us-ascii"', ""])
+def test_windows_bytes_in_a_mislabelled_body_are_kept(charset):
+    """The Gmail API reads such a byte as a character, not as unreadable."""
+    raw = (
+        f"Content-Type: text/plain{charset}\r\nContent-Transfer-Encoding: 8bit\r\n\r\n".encode()
+        + b"INR\xa0500 \xc2\xa0 \xe2\x82\xb9 \x96"
+    )
+    data = mime_to_payload(BytesParser().parsebytes(raw))["body"]["data"]
+
+    assert base64.urlsafe_b64decode(data).decode() == "INR\u00a0500 \u00a0 \u20b9 \u2013"

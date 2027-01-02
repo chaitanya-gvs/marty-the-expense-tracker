@@ -62,3 +62,26 @@ def test_body_difference_masks_letters_and_digits_that_differ():
 
     for secret in ("Zebra", "Mango", "4821", "9377", "ebr", "ang"):
         assert secret not in report
+
+
+def test_attachment_difference_names_what_differs_without_the_file_name():
+    describe = _script().describe_attachments
+    api = [("Secretname 4821.pdf", "application/pdf", 10, "h1")]
+    imap = [("Secretname 4821.pdf", "application/octet-stream", 10, "h1"), ("logo.png", "image/png", 5, "h2")]
+
+    report = describe(api, imap)
+
+    assert "1 by API, 2 by IMAP" in report
+    assert "application/pdf -> application/octet-stream" in report
+    assert "image/png" in report
+    assert "Secret" not in report and "4821" not in report and "logo" not in report
+
+
+def test_attachment_difference_shows_the_shape_of_a_changed_name():
+    report = _script().describe_attachments(
+        [("Acct 4821.pdf", "application/pdf", 10, "h1")], [("Acct_4821.pdf", "application/pdf", 12, "h2")]
+    )
+
+    assert "name:" in report and "[ ] -> [_]" in report
+    assert "size 10 -> 12" in report and "content differs" in report
+    assert "Acct" not in report and "4821" not in report
