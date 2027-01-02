@@ -43,3 +43,22 @@ def test_attachments_are_compared_by_their_bytes():
 
     assert script.differing_fields(api, script.comparable(Client(content), "m1", None)) == []
     assert script.differing_fields(api, script.comparable(Client(content, b"y"), "m1", None)) == ["attachments"]
+
+
+def test_body_difference_is_described_without_the_mail():
+    describe = _script().describe_body
+
+    assert describe("Paid INR 500\r\nto Shop", "Paid INR 500\nto Shop") == (
+        "only spacing or line breaks (21 by API, 20 by IMAP)"
+    )
+    report = describe("Paid 500 to Secretshop.", "Paid \u20b9500 to Secretshop.")
+
+    assert "U+20B9" in report
+    assert "Secret" not in report and "500" not in report and "Paid" not in report
+
+
+def test_body_difference_masks_letters_and_digits_that_differ():
+    report = _script().describe_body("ref Zebra 4821 end", "ref Mango 9377 end").split(": ", 1)[1]
+
+    for secret in ("Zebra", "Mango", "4821", "9377", "ebr", "ang"):
+        assert secret not in report

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import difflib
 import getpass
 import hashlib
 import logging
@@ -41,6 +42,35 @@ FIELDS = ("subject", "sender", "date", "body", "uber_trip_info", "swiggy_order_i
 
 def differing_fields(api: dict, imap: dict) -> list[str]:
     return sorted(key for key in api.keys() | imap.keys() if api.get(key) != imap.get(key))
+
+
+def _masked(chunk: str) -> str:
+    """What kind of characters these are, never which letters or digits."""
+    shown = []
+    for char in chunk[:12]:
+        if char.isalpha():
+            shown.append("a")
+        elif char.isdigit():
+            shown.append("9")
+        elif char in "\r\n\t":
+            shown.append(repr(char)[1:-1])
+        elif char == " " or (char.isascii() and char.isprintable()):
+            shown.append(char)
+        else:
+            shown.append(f"U+{ord(char):04X}")
+    return "".join(shown) + ("..." if len(chunk) > 12 else "")
+
+
+def describe_body(api: str, imap: str) -> str:
+    sizes = f"({len(api)} by API, {len(imap)} by IMAP)"
+    if "".join(api.split()) == "".join(imap.split()):
+        return f"only spacing or line breaks {sizes}"
+    changes = [
+        f"[{_masked(api[a1:a2])}] -> [{_masked(imap[b1:b2])}]"
+        for tag, a1, a2, b1, b2 in difflib.SequenceMatcher(None, api, imap, autojunk=False).get_opcodes()
+        if tag != "equal"
+    ]
+    return f"{len(changes)} change(s) {sizes}: {'; '.join(changes[:4])}"
 
 
 def comparable(client, message_id: str, parser) -> dict[str, Any]:
@@ -119,6 +149,7 @@ def main() -> int:
     arguments = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     arguments.add_argument("--slot", choices=("primary", "secondary"), default="primary")
     arguments.add_argument("--days", type=int, default=60)
+    arguments.add_argument("--limit", type=int, help="compare only this many messages per sender")
     options = arguments.parse_args()
     logging.disable(logging.CRITICAL)  # the readers log queries; keep the report clean
 
@@ -139,17 +170,20 @@ def main() -> int:
             if missing:
                 problems += len(missing)
                 print(f"  not found by {label}: {', '.join(sorted(missing))}")
-        for message_id in sorted(api_ids & imap_ids):
+        described = 0
+        for message_id in sorted(api_ids & imap_ids)[: options.limit]:
             compared += 1
             try:
-                differences = differing_fields(
-                    comparable(google, message_id, parser), comparable(imap, message_id, parser)
-                )
+                api, other = comparable(google, message_id, parser), comparable(imap, message_id, parser)
+                differences = differing_fields(api, other)
             except Exception as error:  # the type only: a message could quote mail
                 differences = [f"could not compare ({type(error).__name__})"]
             if differences:
                 problems += 1
                 print(f"  {message_id} differs: {', '.join(differences)}")
+                if "body" in differences and described < 3:
+                    described += 1
+                    print(f"    body: {describe_body(api['body'] or '', other['body'] or '')}")
     imap.session.close()
     print(f"{compared} messages compared, {problems} problem(s).")
     return 1 if problems or not compared else 0
