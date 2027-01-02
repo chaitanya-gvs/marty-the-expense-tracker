@@ -1,11 +1,33 @@
 # Connecting Gmail
 
-The app reads bank statement emails through the Gmail API with one scope,
-`https://www.googleapis.com/auth/gmail.readonly`. You use your own Google OAuth
-client, so your mail is only shared with your own installation.
+The app reads bank statement and alert emails from up to two Gmail accounts.
+Connect each one under **Settings → Gmail**, in one of two ways:
+
+| | App password | Google sign-in |
+|---|---|---|
+| Setup | A few minutes in your Google account | A Google Cloud project of your own |
+| Access it grants | The whole mailbox (the app only reads) | Read-only |
 
 `GOOGLE_*` credentials already in `.env` keep working. An account connected in
 the app takes precedence over them for that slot.
+
+## App password
+
+1. Turn on [2-Step Verification](https://myaccount.google.com/signinoptions/two-step-verification)
+   for the Google account.
+2. Create an [app password](https://myaccount.google.com/apppasswords) and copy
+   the 16 letters.
+3. In **Settings → Gmail**, enter the address and the app password, then press
+   **Connect**. The app signs in once to check before saving.
+
+The app reads over IMAP and never changes anything in the mailbox. It stores the
+password encrypted (see [Encryption key](#encryption-key)). Revoke it on the
+same Google page at any time; changing your Google password also revokes it.
+
+You cannot use an app password if the account has no 2-Step Verification, is in
+Advanced Protection, or belongs to a work or school whose administrator blocks
+app passwords or IMAP. Use Google sign-in instead. If the app says All Mail is
+hidden, open Gmail's **Settings → Labels** and turn on **Show in IMAP** for it.
 
 ## Upgrading
 
@@ -70,7 +92,13 @@ docker compose run --rm -u root backend chown appuser:appgroup /app/data/master.
 docker compose restart backend
 ```
 
-## 1. Create the Google OAuth client
+## Google sign-in
+
+With this you use your own Google OAuth client, so your mail is only shared with
+your own installation. The scope is
+`https://www.googleapis.com/auth/gmail.readonly`.
+
+### 1. Create the Google OAuth client
 
 In the [Google Cloud console](https://console.cloud.google.com/):
 
@@ -88,16 +116,17 @@ In the [Google Cloud console](https://console.cloud.google.com/):
 For a personal client you do not need Google's verification. During sign-in
 Google warns that the app is unverified; choose **Advanced** to continue.
 
-## 2. Connect in the app
+### 2. Connect in the app
 
-1. Open **Settings → Gmail** and save the client ID and client secret.
-2. Press **Connect** on the primary (and, optionally, secondary) account and
-   approve read access.
+1. Open **Settings → Gmail → Google sign-in setup** and save the client ID and
+   client secret.
+2. Press **Or sign in with Google** on the primary (and, optionally, secondary)
+   account and approve read access.
 
 A connect attempt is valid for 10 minutes and is forgotten if the backend
 restarts.
 
-## Redirect URI
+### Redirect URI
 
 Set `GMAIL_REDIRECT_URI` to choose where Google sends the browser after sign-in.
 The default is `http://localhost:8000/api/gmail/callback`.
@@ -108,12 +137,12 @@ The default is `http://localhost:8000/api/gmail/callback`.
 | On a server with a domain and HTTPS | `https://your-domain.example/api/gmail/callback`. Also set `FRONTEND_URL` to the address you open the app at. |
 | On a server without HTTPS | Keep the default. Google only accepts plain HTTP for localhost. |
 
-In the last case, pressing **Connect** shows a link to Google. After you approve,
+In the last case, pressing the sign-in button shows a link to Google. After you approve,
 the browser lands on a localhost page that does not load. Copy the whole address
 from the address bar into **Paste the address your browser ended up on**. (If
 something on your computer is already listening on port 8000, stop it first.)
 
-### On your own computer
+#### On your own computer
 
 A frontend opened at `http://localhost:3000` sends its API requests to its own
 `/api`, which only reaches a backend through the rewrite in
@@ -133,7 +162,8 @@ reach the backend.
 
 ## Encryption key
 
-Gmail tokens, the client secret saved in the app and statement passwords are
+Gmail tokens and app passwords, the client secret saved in the app and
+statement passwords are
 encrypted in the database. The key is:
 
 - `MARTY_SECRET_KEY`, if set; otherwise
@@ -208,6 +238,17 @@ Then enter again:
 - each account's statement password under **Settings → Accounts**.
 
 ## Rolling back to an older version
+
+To go back only to the version before app passwords, run this **with the new
+code still checked out**, then check out the old version and rebuild. Accounts
+connected with an app password are disconnected:
+
+```bash
+docker compose stop backend
+docker compose run --rm backend alembic downgrade s4t5u6v7w8x9
+```
+
+To go back further, to before Gmail could be connected in the app:
 
 Older code cannot read encrypted statement passwords. Decrypt them and downgrade
 the database **while the new code is still checked out**, because the commands

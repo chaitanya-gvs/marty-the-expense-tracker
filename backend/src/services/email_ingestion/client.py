@@ -11,6 +11,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from src.services.email_ingestion.credential_store import credential_store
+from src.services.email_ingestion.errors import MailUnavailable
 from src.services.email_ingestion.token_manager import TokenManager
 from src.utils.logger import get_logger
 from src.utils.settings import get_settings
@@ -44,7 +45,7 @@ class EmailClient:
             raise ValueError(f"No Gmail credentials for {self.account_id} account")
         return self.token_manager._create_credentials()
 
-    def _refresh_credentials(self) -> bool:
+    def ensure_ready(self) -> bool:
         """Refresh Gmail credentials if needed. Uses a class-level cache so that
         a valid access token is reused across requests and only refreshed when
         it is actually expired (or within the 5-minute proactive window)."""
@@ -72,10 +73,47 @@ class EmailClient:
             logger.error(f"Failed to refresh Gmail credentials for {self.account_id}", exc_info=True)
             return False
 
+    # -- transport -------------------------------------------------------
+    # With ensure_ready, the only methods that touch the mailbox.
+
+    def _list_ids(self, query: str, max_results: int) -> List[dict[str, Any]]:
+        """Messages matching a Gmail search, newest first, as {"id", "threadId"}."""
+        messages: List[dict[str, Any]] = []
+        kwargs: dict[str, Any] = {"userId": "me", "q": query, "maxResults": min(max_results, 500)}
+        while True:
+            response = self.service.users().messages().list(**kwargs).execute()
+            messages.extend(response.get("messages", []))
+            page_token = response.get("nextPageToken")
+            if not page_token or len(messages) >= max_results:
+                return messages[:max_results]
+            kwargs["pageToken"] = page_token
+
+    def _get_message(self, message_id: str, format: str = "full") -> dict[str, Any]:
+        """A message as the Gmail API's message resource."""
+        kwargs: dict[str, Any] = {"userId": "me", "id": message_id, "format": format}
+        if format == "metadata":
+            kwargs["metadataHeaders"] = ["Subject", "From", "Date"]
+        return self.service.users().messages().get(**kwargs).execute()
+
+    def _get_attachment(self, message_id: str, attachment_id: str) -> bytes:
+        attachment = (
+            self.service.users()
+            .messages()
+            .attachments()
+            .get(userId="me", messageId=message_id, id=attachment_id)
+            .execute()
+        )
+        return base64.urlsafe_b64decode(attachment["data"])
+
+    def _get_thread(self, thread_id: str) -> dict[str, Any]:
+        return self.service.users().threads().get(userId="me", id=thread_id).execute()
+
+    # -- reading ---------------------------------------------------------
+
     def list_recent_transaction_emails(self, max_results: int = 25, days_back: int = 7) -> List[dict[str, Any]]:
         """List recent transaction-related emails using simple keyword search"""
-        if not self._refresh_credentials():
-            raise Exception("Failed to authenticate with Gmail")
+        if not self.ensure_ready():
+            raise MailUnavailable("Failed to authenticate with Gmail")
 
         # Build simple query for transaction-related emails
         date_filter = (datetime.now() - timedelta(days=days_back)).strftime("%Y/%m/%d")
@@ -84,13 +122,7 @@ class EmailClient:
         logger.info(f"Using search query: {query}")
         
         try:
-            resp = (
-                self.service.users()
-                .messages()
-                .list(userId="me", q=query, maxResults=max_results)
-                .execute()
-            )
-            messages = resp.get("messages", [])
+            messages = self._list_ids(query, max_results)
             logger.info(f"Found {len(messages)} transaction emails")
             return messages
         except Exception:
@@ -111,8 +143,8 @@ class EmailClient:
             until: Exclusive upper bound (Gmail `before:` is exclusive, so the date
                    passed here is used as-is — pass date_to + 1 day to include that day).
         """
-        if not self._refresh_credentials():
-            raise Exception("Failed to authenticate with Gmail")
+        if not self.ensure_ready():
+            raise MailUnavailable("Failed to authenticate with Gmail")
 
         sender_query = ""
         if alert_senders:
@@ -137,44 +169,22 @@ class EmailClient:
         logger.info("Fetching alert emails with query: %s", query)
 
         try:
-            messages = []
-            page_token = None
-            while True:
-                kwargs: dict[str, Any] = {
-                    "userId": "me",
-                    "maxResults": min(max_results, 500),
-                    "q": query,
-                }
-                if page_token:
-                    kwargs["pageToken"] = page_token
-                response = self.service.users().messages().list(**kwargs).execute()
-                batch = response.get("messages", [])
-                messages.extend(batch)
-                if len(messages) >= max_results:
-                    break
-                page_token = response.get("nextPageToken")
-                if not page_token:
-                    break
-
-            result = messages[:max_results]
-            logger.info("Found %d alert emails", len(result))
-            return result
+            result = self._list_ids(query, max_results)
         except Exception:
+            # Raised, not swallowed: an empty list would look like "no new mail"
+            # and move the last-processed time past mail that was never read.
             logger.error("Failed to list alert emails", exc_info=True)
-            return []
+            raise
+        logger.info("Found %d alert emails", len(result))
+        return result
 
     def get_email_content(self, message_id: str) -> dict[str, Any]:
         """Get full email content including body and attachments"""
-        if not self._refresh_credentials():
-            raise Exception("Failed to authenticate with Gmail")
+        if not self.ensure_ready():
+            raise MailUnavailable("Failed to authenticate with Gmail")
 
         try:
-            message = (
-                self.service.users()
-                .messages()
-                .get(userId="me", id=message_id, format="full")
-                .execute()
-            )
+            message = self._get_message(message_id)
             
             # Parse email headers
             headers = message.get("payload", {}).get("headers", [])
@@ -944,20 +954,11 @@ class EmailClient:
 
     def download_attachment(self, message_id: str, attachment_id: str) -> bytes:
         """Download attachment content"""
-        if not self._refresh_credentials():
-            raise Exception("Failed to authenticate with Gmail")
+        if not self.ensure_ready():
+            raise MailUnavailable("Failed to authenticate with Gmail")
 
         try:
-            attachment = (
-                self.service.users()
-                .messages()
-                .attachments()
-                .get(userId="me", messageId=message_id, id=attachment_id)
-                .execute()
-            )
-            
-            data = attachment["data"]
-            return base64.urlsafe_b64decode(data)
+            return self._get_attachment(message_id, attachment_id)
         except Exception:
             logger.error(f"Error downloading attachment {attachment_id}", exc_info=True)
             raise
@@ -969,8 +970,8 @@ class EmailClient:
         Note: Gmail's 'before:' operator is exclusive, so we add 1 day to end_date
         to include emails on the end_date itself.
         """
-        if not self._refresh_credentials():
-            raise Exception("Failed to authenticate with Gmail")
+        if not self.ensure_ready():
+            raise MailUnavailable("Failed to authenticate with Gmail")
 
         # Gmail's 'before:' is exclusive, so add 1 day to include the end_date
         from datetime import datetime, timedelta
@@ -981,13 +982,7 @@ class EmailClient:
         full_query = f"{date_query} {query}".strip()
         
         try:
-            resp = (
-                self.service.users()
-                .messages()
-                .list(userId="me", q=full_query, maxResults=100)
-                .execute()
-            )
-            return resp.get("messages", [])
+            return self._list_ids(full_query, 100)
         except Exception:
             logger.error("Error searching emails", exc_info=True)
             raise
@@ -1032,8 +1027,8 @@ class EmailClient:
         Returns:
             List of email metadata dictionaries
         """
-        if not self._refresh_credentials():
-            raise Exception("Failed to authenticate with Gmail")
+        if not self.ensure_ready():
+            raise MailUnavailable("Failed to authenticate with Gmail")
         
         try:
             # Parse transaction date
@@ -1100,14 +1095,7 @@ class EmailClient:
             logger.info(f"Searching emails with query: {full_query}")
             
             # Search for messages
-            resp = (
-                self.service.users()
-                .messages()
-                .list(userId="me", q=full_query, maxResults=50)
-                .execute()
-            )
-            
-            messages = resp.get("messages", [])
+            messages = self._list_ids(full_query, 50)
             logger.info(f"Found {len(messages)} matching emails")
             
             # Get detailed information for each message
@@ -1115,12 +1103,7 @@ class EmailClient:
             for msg in messages:
                 try:
                     # Get message details
-                    message = (
-                        self.service.users()
-                        .messages()
-                        .get(userId="me", id=msg["id"], format="metadata", metadataHeaders=["Subject", "From", "Date"])
-                        .execute()
-                    )
+                    message = self._get_message(msg["id"], "metadata")
                     
                     # Extract headers
                     headers = message.get("payload", {}).get("headers", [])
@@ -1192,17 +1175,11 @@ class EmailClient:
 
     def get_email_thread(self, thread_id: str) -> dict[str, Any]:
         """Get full email thread"""
-        if not self._refresh_credentials():
-            raise Exception("Failed to authenticate with Gmail")
+        if not self.ensure_ready():
+            raise MailUnavailable("Failed to authenticate with Gmail")
 
         try:
-            thread = (
-                self.service.users()
-                .threads()
-                .get(userId="me", id=thread_id)
-                .execute()
-            )
-            return thread
+            return self._get_thread(thread_id)
         except Exception:
             logger.error(f"Error getting email thread {thread_id}", exc_info=True)
             raise

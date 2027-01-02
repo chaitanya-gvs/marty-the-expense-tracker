@@ -17,6 +17,7 @@ from fastapi.responses import RedirectResponse
 
 from src.apis.no_echo import NoEchoRoute
 from src.apis.schemas.gmail import (
+    GmailAppPasswordIn,
     GmailClientIn,
     GmailConnectIn,
     GmailConnectionOut,
@@ -28,11 +29,20 @@ from src.apis.schemas.gmail import (
 )
 from src.services.email_ingestion import oauth_flow
 from src.services.email_ingestion.credential_store import credential_store
+from src.services.email_ingestion.errors import MailAuthError, MailError, MailUnavailable
+from src.services.email_ingestion.imap_client import ImapEmailClient
+from src.services.email_ingestion.imap_session import ImapSession
 from src.services.email_ingestion.token_manager import TokenManager
 from src.utils.logger import get_logger
 from src.utils.settings import get_settings
 
 logger = get_logger(__name__)
+
+APP_PASSWORD_REJECTED = (
+    "Gmail did not accept this app password. It needs 2-Step Verification; accounts with "
+    "Advanced Protection, or whose admin has blocked app passwords or IMAP, have to use "
+    "Google sign-in below."
+)
 
 router = APIRouter(prefix="/gmail", tags=["gmail"], route_class=NoEchoRoute)
 callback_router = APIRouter(prefix="/gmail", tags=["gmail"])
@@ -53,10 +63,21 @@ class _DropCallbackQuery(logging.Filter):
 logging.getLogger("uvicorn.access").addFilter(_DropCallbackQuery())
 
 
+def _try_sign_in(slot: str) -> None:
+    """Records a rejected credential, and clears the flag on success."""
+    if credential_store.get_app_password(slot) is None:
+        TokenManager(slot).validate_token_health()
+        return
+    client = ImapEmailClient(slot)
+    try:
+        client.ensure_ready()
+    finally:
+        client.session.close()
+
+
 async def _connection_status(slot: str) -> GmailConnectionOut:
     if credential_store.is_connected(slot):
-        # Refreshing records a rejected token, and clears the flag on success.
-        await asyncio.to_thread(TokenManager(slot).validate_token_health)
+        await asyncio.to_thread(_try_sign_in, slot)
         await credential_store.flush()
     info = credential_store.get_connection(slot)
     if info is None:
@@ -68,6 +89,7 @@ async def _connection_status(slot: str) -> GmailConnectionOut:
         source=info.source,
         status=info.status,
         error=info.last_error,
+        method=info.method,
     )
 
 
@@ -111,6 +133,25 @@ async def exchange(payload: GmailExchangeIn):
         return GmailExchangeOut(email=await oauth_flow.finish_flow(state, code))
     except oauth_flow.OAuthFlowError as error:
         raise HTTPException(400, str(error)) from None
+
+
+@router.put("/connections/{slot}/app-password", status_code=204)
+async def save_app_password(slot: Slot, payload: GmailAppPasswordIn):
+    """Sign in once to test the password, then save it."""
+    password = payload.app_password.get_secret_value()
+    session = ImapSession(payload.email, password)
+    try:
+        await asyncio.to_thread(session.check)
+    except MailAuthError:
+        raise HTTPException(400, APP_PASSWORD_REJECTED) from None
+    except MailUnavailable:
+        raise HTTPException(503, "Could not reach Gmail. Try again.") from None
+    except MailError as error:
+        raise HTTPException(400, str(error)) from None
+    finally:
+        await asyncio.to_thread(session.close)
+    await credential_store.save_app_password(slot, payload.email, password)
+    logger.info("Gmail %s account connected with an app password", slot)
 
 
 @router.delete("/connections/{slot}", status_code=204)

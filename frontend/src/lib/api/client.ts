@@ -131,6 +131,13 @@ class ApiClient {
     });
   }
 
+  async saveGmailAppPassword(slot: GmailSlot, email: string, app_password: string): Promise<void> {
+    await this.rawRequest(`/gmail/connections/${slot}/app-password`, {
+      method: "PUT",
+      body: JSON.stringify({ email, app_password }),
+    });
+  }
+
   async disconnectGmail(slot: GmailSlot): Promise<void> {
     await this.rawRequest(`/gmail/connections/${slot}`, { method: "DELETE" });
   }

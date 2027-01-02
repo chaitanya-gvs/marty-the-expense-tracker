@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
+import { GmailAppPasswordForm } from "@/components/settings/gmail-app-password-form";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -189,6 +190,8 @@ export function GmailConnectionSettings() {
   const connect = useConnectGmail();
   const disconnect = useDisconnectGmail();
   const [disconnecting, setDisconnecting] = useState<GmailSlot | null>(null);
+  // Connected accounts whose form the user opened.
+  const [changing, setChanging] = useState<Partial<Record<GmailSlot, boolean>>>({});
 
   if (isLoading) {
     return <div className="h-32 bg-gray-200 dark:bg-gray-700 rounded animate-pulse" />;
@@ -202,6 +205,7 @@ export function GmailConnectionSettings() {
   }
 
   const paste = needsPaste(status.redirect_uri);
+  const usesGoogle = status.connections.some((connection) => connection.method === "oauth");
 
   // The banner describes the last sign-in; drop it once something else happens.
   const clearResult = () => {
@@ -220,7 +224,11 @@ export function GmailConnectionSettings() {
   };
 
   const renderConnection = (connection: GmailConnection) => {
-    const { slot, source } = connection;
+    const { slot, source, method } = connection;
+    const appPassword = method === "app_password";
+    const rejected = connection.status === "needs_reconnect";
+    const showForm =
+      !connection.connected || Boolean(changing[slot]) || (appPassword && rejected);
     return (
       <div
         key={slot}
@@ -233,20 +241,37 @@ export function GmailConnectionSettings() {
               {source === "env" && (
                 <Badge variant="outline" className="text-xs">Configured in .env</Badge>
               )}
+              {source === "app" && (
+                <Badge variant="outline" className="text-xs">
+                  {appPassword ? "App password" : "Google sign-in"}
+                </Badge>
+              )}
             </div>
             <p className="text-sm text-muted-foreground break-words">
               {connection.email ?? (connection.connected ? "Connected" : "Not connected")}
             </p>
           </div>
-          <div className="flex flex-shrink-0 items-center gap-2">
-            <Button
-              variant={source ? "outline" : "default"}
-              size="sm"
-              disabled={!status.client_configured || connect.isPending}
-              onClick={() => startConnect(slot)}
-            >
-              {source ? "Reconnect" : "Connect"}
-            </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {method === "oauth" && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!status.client_configured || connect.isPending}
+                onClick={() => startConnect(slot)}
+              >
+                Reconnect
+              </Button>
+            )}
+            {connection.connected && !(appPassword && rejected) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-expanded={showForm}
+                onClick={() => setChanging((open) => ({ ...open, [slot]: !open[slot] }))}
+              >
+                {changing[slot] ? "Cancel" : appPassword ? "Change" : "Use an app password"}
+              </Button>
+            )}
             {source === "app" && (
               <Button variant="ghost" size="sm" onClick={() => setDisconnecting(slot)}>
                 Disconnect
@@ -254,14 +279,46 @@ export function GmailConnectionSettings() {
             )}
           </div>
         </div>
-        {connection.status === "needs_reconnect" && (
+        {rejected && (
           <p role="alert" className="flex items-start gap-2 text-sm text-amber-700 dark:text-amber-400">
             <AlertTriangle className="h-4 w-4 flex-shrink-0 mt-0.5" />
             <span className="break-words min-w-0">
-              Reconnect this account: Gmail no longer accepts its sign-in.
+              {appPassword
+                ? "Enter a new app password: Gmail no longer accepts this one."
+                : "Reconnect this account: Gmail no longer accepts its sign-in."}
               {connection.error && ` (${connection.error})`}
             </span>
           </p>
+        )}
+        {showForm && (
+          <div className="space-y-3 pt-2">
+            <GmailAppPasswordForm
+              slot={slot}
+              currentEmail={connection.email}
+              onSaved={() => {
+                clearResult();
+                connect.reset();
+                setChanging((open) => ({ ...open, [slot]: false }));
+              }}
+            />
+            {method !== "oauth" && (
+              <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={!status.client_configured || connect.isPending}
+                  onClick={() => startConnect(slot)}
+                >
+                  Or sign in with Google
+                </Button>
+                {!status.client_configured && (
+                  <span className="text-xs text-muted-foreground">
+                    Needs the Google sign-in setup below.
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
         )}
         {paste && connect.variables === slot && connect.data && (
           <a
@@ -297,11 +354,10 @@ export function GmailConnectionSettings() {
         </CardHeader>
         <CardContent className="space-y-3">
           <p className="text-sm text-muted-foreground">
-            Statements are read from these accounts, with read-only access.
-            {!status.client_configured && " Save an OAuth client below to connect one."}
+            Statements are read from these accounts. Marty only reads mail.
           </p>
           {status.connections.map(renderConnection)}
-          {paste && (
+          {paste && status.client_configured && (
             <PasteRedirectForm
               onSettled={(address, connected) => {
                 // Drop the sign-in link only once it is used up.
@@ -315,12 +371,17 @@ export function GmailConnectionSettings() {
         </CardContent>
       </Card>
 
-      <ClientForm
-        configured={status.client_configured}
-        redirectUri={status.redirect_uri}
-        // A link already shown was made for the previous client.
-        onSaved={connect.reset}
-      />
+      <details open={usesGoogle}>
+        <summary className="cursor-pointer text-sm font-medium">Google sign-in setup</summary>
+        <div className="pt-3">
+          <ClientForm
+            configured={status.client_configured}
+            redirectUri={status.redirect_uri}
+            // A link already shown was made for the previous client.
+            onSaved={connect.reset}
+          />
+        </div>
+      </details>
 
       <ConfirmationDialog
         open={disconnecting !== null}

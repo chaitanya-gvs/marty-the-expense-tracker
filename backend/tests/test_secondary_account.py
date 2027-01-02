@@ -10,7 +10,7 @@ from src.services.orchestrator.statement_workflow import StatementWorkflow
 def _workflow(connected, **kwargs):
     with patch.multiple(
         statement_workflow,
-        EmailClient=lambda account_id: account_id,
+        open_mail_client=lambda account_id: account_id,
         get_storage=lambda: None,
         SplitwiseService=lambda: None,
     ), patch.object(

@@ -513,6 +513,7 @@ export interface GmailConnection {
   connected: boolean;
   email: string | null;
   source: "app" | "env" | null;
+  method: "oauth" | "app_password" | null;
   status: "connected" | "needs_reconnect" | null;
   error: string | null;
 }

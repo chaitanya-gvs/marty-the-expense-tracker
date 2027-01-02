@@ -4,6 +4,7 @@ Read-only (GET) routes for transactions, categories, and tags.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date as DateType, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -17,7 +18,7 @@ from src.apis.schemas.transactions import TransferSuggestion
 from src.services.cloud_storage.factory import get_storage
 from src.services.database_manager.connection import get_session_factory
 from src.services.database_manager.operations import AccountOperations, CategoryOperations, SuggestionOperations, TagOperations, TransactionOperations
-from src.services.email_ingestion.client import EmailClient
+from src.services.email_ingestion.factory import open_mail_client
 from src.services.email_ingestion.credential_store import credential_store
 from src.utils.db_utils import handle_database_operation
 from src.utils.logger import get_logger
@@ -880,11 +881,9 @@ async def search_transaction_emails(
 
         all_emails = []
 
-        # Search primary account
-        try:
-            logger.info("Searching primary Gmail account")
-            primary_client = EmailClient(account_id="primary")
-            primary_emails = primary_client.search_emails_for_transaction(
+        def search(slot):
+            # Signing in and reading mail block, so this runs off the event loop.
+            return open_mail_client(slot).search_emails_for_transaction(
                 transaction_date=str(transaction["transaction_date"]),
                 transaction_amount=float(transaction["amount"]),
                 date_offset_days=date_offset_days,
@@ -897,6 +896,11 @@ async def search_transaction_emails(
                 amount_tolerance=amount_tolerance,
                 verify_body_amount=verify_body_amount,
             )
+
+        # Search primary account
+        try:
+            logger.info("Searching primary Gmail account")
+            primary_emails = await asyncio.to_thread(search, "primary")
             all_emails.extend(primary_emails)
             logger.info("Found %d emails in primary account", len(primary_emails))
         except Exception:
@@ -907,20 +911,7 @@ async def search_transaction_emails(
         try:
             if credential_store.is_connected("secondary"):
                 logger.info("Searching secondary Gmail account")
-                secondary_client = EmailClient(account_id="secondary")
-                secondary_emails = secondary_client.search_emails_for_transaction(
-                    transaction_date=str(transaction["transaction_date"]),
-                    transaction_amount=float(transaction["amount"]),
-                    date_offset_days=date_offset_days,
-                    include_amount_filter=include_amount_filter,
-                    start_date=start_date,
-                    end_date=end_date,
-                    custom_search_term=custom_search_term,
-                    search_amount=search_amount,
-                    also_search_amount_minus_one=also_search_amount_minus_one,
-                    amount_tolerance=amount_tolerance,
-                    verify_body_amount=verify_body_amount,
-                )
+                secondary_emails = await asyncio.to_thread(search, "secondary")
                 all_emails.extend(secondary_emails)
                 logger.info("Found %d emails in secondary account", len(secondary_emails))
             else:
@@ -959,29 +950,30 @@ async def get_email_details(transaction_id: str, message_id: str):
         email_content = None
         last_error = None
 
+        def read(slot):
+            return open_mail_client(slot).get_email_content(message_id)
+
         # Try primary account first
         try:
-            primary_client = EmailClient(account_id="primary")
-            email_content = primary_client.get_email_content(message_id)
+            email_content = await asyncio.to_thread(read, "primary")
             logger.info("Email message_id=%s found in primary account", message_id)
         except Exception as e:
-            last_error = e
+            last_error = str(e)
             logger.warning("Email message_id=%s not found in primary account", message_id)
 
             # Try secondary account
             try:
                 if credential_store.is_connected("secondary"):
-                    secondary_client = EmailClient(account_id="secondary")
-                    email_content = secondary_client.get_email_content(message_id)
+                    email_content = await asyncio.to_thread(read, "secondary")
                     logger.info("Email message_id=%s found in secondary account", message_id)
             except Exception as e2:
-                last_error = e2
+                last_error = str(e2)
                 logger.warning("Email message_id=%s not found in secondary account", message_id)
 
         if not email_content:
             raise HTTPException(
                 status_code=404,
-                detail=f"Email not found in any account. Last error: {str(last_error)}",
+                detail=f"Email not found in any account. Last error: {last_error}",
             )
 
         logger.info("Returned email message_id=%s", message_id)

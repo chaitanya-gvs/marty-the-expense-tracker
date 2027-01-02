@@ -167,7 +167,7 @@ async def setup(scratch_db, tmp_path, monkeypatch):
     account_id = await _insert("atlas", parser_key="axis_atlas", sender=SENDER)
     with patch.multiple(
         workflow_module,
-        EmailClient=MagicMock(), get_storage=MagicMock(), PDFUnlocker=MagicMock(),
+        open_mail_client=MagicMock(), get_storage=MagicMock(), PDFUnlocker=MagicMock(),
         BankPasswordManager=MagicMock(), SplitwiseService=MagicMock(),
     ):
         yield Setup(tmp_path, account_id)
