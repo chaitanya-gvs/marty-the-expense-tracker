@@ -16,15 +16,13 @@ Endpoints:
 import asyncio
 import json
 import uuid
-from datetime import datetime, date
+from datetime import date, datetime
 from typing import Any, AsyncGenerator, Dict, Optional
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from slowapi import Limiter
 from slowapi.util import get_remote_address
-from sqlalchemy import text
 
 from src.apis.schemas.workflow import (
     WorkflowJobStatus,
@@ -35,7 +33,6 @@ from src.apis.schemas.workflow import (
     WorkflowEvent,
     WorkflowEventLevel,
 )
-from src.services.database_manager.connection import get_session_factory
 from src.services.database_manager.operations import StatementLogOperations
 from src.services.orchestrator.statement_workflow import StatementWorkflow
 from src.services.statement_processor import held
@@ -43,8 +40,6 @@ from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-# End of "today" for auto Splitwise range (API uses date strings; IST matches user's calendar day)
-_IST = ZoneInfo("Asia/Kolkata")
 
 # ---------------------------------------------------------------------------
 # Mode preset → toggle resolution
@@ -121,33 +116,13 @@ def _get_active_job() -> Optional[_JobState]:
 # Helpers
 # ---------------------------------------------------------------------------
 
-async def _get_last_splitwise_date() -> Optional[date]:
-    """Query DB for the most recent Splitwise transaction date."""
-    try:
-        async with get_session_factory()() as session:
-            result = await session.execute(
-                text("""
-                    SELECT MAX(transaction_date) AS last_date
-                    FROM transactions
-                    WHERE is_deleted = false
-                      AND LOWER(account) = 'splitwise'
-                """)
-            )
-            row = result.fetchone()
-            if row and row.last_date:
-                return row.last_date
-            return None
-    except Exception:
-        return None
-
-
 def _build_splitwise_date_range(
     req: WorkflowRunRequest,
 ) -> tuple[Optional[datetime], Optional[datetime]]:
     """
     Resolve Splitwise date range from request.
     - If explicit splitwise_start_date / splitwise_end_date provided → use them.
-    - Otherwise auto-detect: last Splitwise DB date → today (handled async in caller).
+    - Otherwise (None, None): the sync picks its own window (its cursor).
     Returns (None, None) when caller should auto-detect at runtime.
     """
     if req.splitwise_start_date and req.splitwise_end_date:
@@ -163,30 +138,15 @@ async def _resolve_splitwise_dates(
     job_id: Optional[str] = None,
 ) -> tuple[Optional[datetime], Optional[datetime]]:
     """
-    Resolve Splitwise date range, auto-detecting last DB date when not supplied.
-    Falls back to StatementWorkflow's built-in date range logic when both are None.
+    The Splitwise date range to fetch, or (None, None) to let the sync decide.
+
+    Explicit dates fetch exactly that range. Without them the sync fetches whatever
+    Splitwise changed since its last complete run (see SplitwiseProcessorHelper), which
+    also catches older-dated expenses added later. The range is no longer guessed from
+    the latest Splitwise row in the database: a manual row there moved it forward and
+    skipped older expenses.
     """
-    custom_start, custom_end = _build_splitwise_date_range(req)
-    if custom_start and custom_end:
-        return custom_start, custom_end
-
-    # Auto-detect last Splitwise transaction date in DB
-    last_date = await _get_last_splitwise_date()
-    if last_date:
-        # Last Splitwise transaction date → end of today in IST (Splitwise dated_* params are Y-M-D)
-        start = datetime(last_date.year, last_date.month, last_date.day)
-        now_ist = datetime.now(_IST)
-        end = now_ist.replace(hour=23, minute=59, second=59, microsecond=0)
-        logger.info(
-            "Auto-detected Splitwise range: %s → %s (end = end of today IST)",
-            start.date(),
-            end.date(),
-            extra={"job_id": job_id} if job_id else {},
-        )
-        return start, end
-
-    # No DB records yet — let the workflow use its default (previous calendar month)
-    return None, None
+    return _build_splitwise_date_range(req)
 
 
 # ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@ from __future__ import annotations
 import ast
 import json
 from collections import Counter
-from datetime import date, time, datetime
+from datetime import date, time, datetime, timezone
 from decimal import Decimal
 from typing import List, Optional, Dict, Any, Tuple
 from uuid import UUID
@@ -24,6 +24,9 @@ from src.services.grouping.totals import (
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+# app_settings key holding the start time of the last complete Splitwise sync (ISO, UTC)
+SPLITWISE_CURSOR_KEY = "splitwise_sync_cursor"
 
 def _normalize_reference_number(ref: Any) -> Optional[str]:
     """Normalize reference_number: map invalid values (nan, empty) to None."""
@@ -849,26 +852,50 @@ class TransactionOperations:
     @staticmethod
     async def get_splitwise_cursor() -> Optional[datetime]:
         """
-        Get the cursor for Splitwise incremental sync.
-        Returns MAX(updated_at) from transactions where LOWER(account) = 'splitwise'.
-        Used as updated_after for the Splitwise API to fetch only new/updated expenses.
+        When the last complete Splitwise sync started, or None if there has been none.
+
+        Kept in app_settings, not worked out from the transactions: a manual row or a
+        local edit changes a transaction's dates and updated_at, and must not decide
+        which Splitwise expenses are fetched. Incremental sync asks Splitwise for what
+        changed after this time, whatever date each expense carries.
         """
         session_factory = get_session_factory()
         async with session_factory() as session:
             try:
                 result = await session.execute(
-                    text("""
-                        SELECT MAX(updated_at)
-                        FROM transactions
-                        WHERE LOWER(account) = 'splitwise'
-                    """)
+                    text("SELECT value FROM app_settings WHERE key = :key"),
+                    {"key": SPLITWISE_CURSOR_KEY},
                 )
                 row = result.fetchone()
-                if row and row[0] is not None:
-                    return row[0]
+                if not row or not row[0]:
+                    return None
+                cursor = datetime.fromisoformat(row[0])
+                return cursor if cursor.tzinfo else cursor.replace(tzinfo=timezone.utc)
+            except ValueError:
+                logger.error("Unreadable Splitwise sync cursor %r; ignoring it", row[0])
                 return None
             except Exception:
                 logger.error("Error getting Splitwise cursor", exc_info=True)
+                raise
+
+    @staticmethod
+    async def set_splitwise_cursor(started_at: datetime) -> None:
+        """Record the start of a Splitwise sync whose results are all stored."""
+        if started_at.tzinfo is None:
+            started_at = started_at.replace(tzinfo=timezone.utc)
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            try:
+                await session.execute(
+                    text("""
+                        INSERT INTO app_settings (key, value) VALUES (:key, :value)
+                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+                    """),
+                    {"key": SPLITWISE_CURSOR_KEY, "value": started_at.astimezone(timezone.utc).isoformat()},
+                )
+                await session.commit()
+            except Exception:
+                logger.error("Error saving Splitwise cursor", exc_info=True)
                 raise
 
     @staticmethod
