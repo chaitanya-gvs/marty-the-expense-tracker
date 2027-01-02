@@ -216,6 +216,8 @@ class StatementWorkflow:
         self.pdf_unlocker = PDFUnlocker()
         self.password_manager = BankPasswordManager()
         self.splitwise_service = SplitwiseService()
+        # Start time of an automatic Splitwise fetch, saved once its rows are stored
+        self._pending_splitwise_cursor: Optional[str] = None
         # Accounts resolved for this run's statements, by id. Kept out of
         # statement_data so stored passwords never travel with it.
         self._statement_accounts: Dict[str, dict] = {}
@@ -1066,6 +1068,23 @@ class StatementWorkflow:
             )
             return None
     
+    def _hold_splitwise_cursor(self, splitwise_result: Optional[Dict[str, Any]]) -> None:
+        """Remember where an automatic Splitwise fetch started; _commit_splitwise_cursor saves it."""
+        self._pending_splitwise_cursor = (splitwise_result or {}).get("sync_cursor_after")
+
+    async def _commit_splitwise_cursor(self) -> None:
+        """
+        Move the Splitwise cursor to the fetch's start, now that everything it
+        returned is stored. A failure only means the next run fetches the same again.
+        """
+        stamp, self._pending_splitwise_cursor = self._pending_splitwise_cursor, None
+        if not stamp:
+            return
+        try:
+            await TransactionOperations.set_splitwise_cursor(datetime.fromisoformat(stamp))
+        except Exception:
+            logger.error("Could not save the Splitwise sync cursor", exc_info=True, extra=self._log_extra())
+
     async def _process_splitwise_data(
         self,
         continue_on_error: bool = True,
@@ -1431,6 +1450,9 @@ class StatementWorkflow:
                     workflow_results["splitwise_cloud_path"] = splitwise_result.get("cloud_path")
                     workflow_results["splitwise_transaction_count"] = splitwise_result.get("transaction_count")
                     logger.info(f"Processed {splitwise_result.get('transaction_count')} Splitwise transactions", extra=self._log_extra())
+                    self._hold_splitwise_cursor(splitwise_result)
+                    if not splitwise_result.get("transaction_count"):
+                        await self._commit_splitwise_cursor()
                 else:
                     workflow_results["splitwise_processed"] = False
                     logger.warning("Splitwise processing failed or no data found", extra=self._log_extra())
@@ -1618,6 +1640,8 @@ class StatementWorkflow:
                     "splitwise_upsert_updates": db_result.get("splitwise_upsert_updates") or [],
                 },
             )
+            if not error_count:
+                await self._commit_splitwise_cursor()
             return not error_count
         else:
             workflow_results["database_errors"] = db_result.get("errors", [])
@@ -2126,6 +2150,9 @@ class StatementWorkflow:
             workflow_results["splitwise_processed"] = True
             workflow_results["splitwise_cloud_path"] = splitwise_result.get("cloud_path")
             workflow_results["splitwise_transaction_count"] = splitwise_result.get("transaction_count", 0)
+            self._hold_splitwise_cursor(splitwise_result)
+            if not splitwise_result.get("transaction_count"):
+                await self._commit_splitwise_cursor()
 
             # Standardize from GCS (reuses the same combine logic)
             combined_data, valid_csv_keys = await self._standardize_and_combine_all_data()
@@ -2146,6 +2173,8 @@ class StatementWorkflow:
                     workflow_results["database_updated_count"] = db_result.get("updated_count", 0)
                     workflow_results["database_skipped_count"] = db_result.get("skipped_count", 0)
                     workflow_results["database_error_count"] = db_result.get("error_count", 0)
+                    if not db_result.get("error_count", 0):
+                        await self._commit_splitwise_cursor()
                     # Emit SSE for each validation-flagged row
                     for skipped_row in db_result.get("validation_skipped_rows", []):
                         self._emit(

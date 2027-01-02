@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -13,6 +13,11 @@ from src.services.database_manager.operations import ParticipantOperations, Tran
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+# How far back the first automatic sync looks, when there is no cursor yet
+FIRST_SYNC_DAYS = 90
+# Each incremental sync starts this much before the last one, to cover clock differences
+CURSOR_OVERLAP = timedelta(days=2)
 
 
 class SplitwiseProcessorHelper:
@@ -45,22 +50,35 @@ class SplitwiseProcessorHelper:
         try:
             logger.info("Processing Splitwise data", extra=self.log_extra())
 
-            # Transaction date range: use custom or default
-            if custom_start_date and custom_end_date:
+            explicit_dates = custom_start_date is not None and custom_end_date is not None
+            # An automatic run fetches what Splitwise changed since the last complete one.
+            # An explicit range or an override fetches just that, so it says nothing about
+            # what else changed and leaves the cursor where it is.
+            automatic = not override and not explicit_dates
+            fetch_started_at = datetime.now(timezone.utc)
+
+            cursor = await TransactionOperations.get_splitwise_cursor() if automatic else None
+
+            # Transaction date range, used by a full sync
+            if explicit_dates:
                 start_date = custom_start_date
                 end_date = custom_end_date
+            elif automatic and cursor is None:
+                # First automatic sync: look back far enough to catch what was never synced
+                end_date = datetime.now()
+                start_date = (end_date - timedelta(days=FIRST_SYNC_DAYS)).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                )
             else:
                 start_date, end_date = self.calculate_splitwise_date_range()
 
             # GCS folder: always previous month (align with standardization)
             cloud_month = self.calculate_splitwise_date_range()[0].strftime("%Y-%m")
 
-            cursor = await TransactionOperations.get_splitwise_cursor()
-
-            # Full sync: override, no cursor, or explicit custom dates
-            use_full_sync = override or cursor is None or (
-                custom_start_date is not None and custom_end_date is not None
-            )
+            # Full sync: override, explicit dates, or nothing synced yet
+            use_full_sync = not automatic or cursor is None
+            # Only an automatic run moves the cursor, and only once its rows are stored
+            sync_cursor_after = fetch_started_at.isoformat() if automatic else None
 
             if use_full_sync:
                 self.emit(
@@ -75,14 +93,16 @@ class SplitwiseProcessorHelper:
                     end_date=end_date,
                 )
             else:
+                # Overlap the last sync: Splitwise timestamps and ours do not agree to the
+                # second, and rows are matched by Splitwise id, so refetching is harmless.
+                updated_after = cursor - CURSOR_OVERLAP
                 self.emit(
                     "splitwise_sync_started", "splitwise",
-                    f"Incremental sync: fetching transactions updated after {cursor.isoformat()}",
-                    data={"cursor": cursor.isoformat(), "mode": "incremental"},
+                    f"Incremental sync: fetching transactions updated after {updated_after.isoformat()}",
+                    data={"cursor": cursor.isoformat(), "updated_after": updated_after.isoformat(), "mode": "incremental"},
                 )
                 splitwise_transactions, deleted_expense_ids, _ = self.splitwise_service.get_transactions_updated_since(
-                    updated_after=cursor,
-                    updated_before=datetime.now(),
+                    updated_after=updated_after,
                     exclude_created_by_me=False,
                     include_only_my_transactions=True,
                 )
@@ -146,6 +166,7 @@ class SplitwiseProcessorHelper:
                         "cloud_path": cloud_path,
                         "transaction_count": 0,
                         "deleted_expense_ids_count": len(deleted_expense_ids),
+                        "sync_cursor_after": sync_cursor_after,
                     }
                 return None
 
@@ -265,6 +286,7 @@ class SplitwiseProcessorHelper:
                     "transaction_count": len(splitwise_transactions),
                     "csv_filename": csv_filename,
                     "temp_csv_path": str(temp_csv_path),
+                    "sync_cursor_after": sync_cursor_after,
                 }
             else:
                 logger.error(
